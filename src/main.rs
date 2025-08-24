@@ -1,69 +1,50 @@
+mod redis_types;
+mod request;
+mod response;
+
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
-use anyhow::{Error, Result};
-use bytes::BytesMut;
+use anyhow::Result;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncReadExt,
     net::{TcpListener, TcpStream},
 };
 
-mod request;
-
 use request::Request;
-
-enum Response<'a> {
-    Pong,
-    Echo(&'a str),
-    Set,
-    Get(Option<String>),
-}
-
-impl<'a> Response<'a> {
-    async fn write_to(&self, socket: &mut TcpStream) -> Result<()> {
-        let mut buf = BytesMut::new();
-        match self {
-            Self::Pong => buf.extend_from_slice(b"+PONG\r\n"),
-            Self::Echo(echo) => {
-                buf.extend_from_slice(format!("${}\r\n{}\r\n", echo.len(), echo).as_bytes());
-            }
-            Self::Set => buf.extend_from_slice(b"+OK\r\n"),
-            Self::Get(Some(value)) => {
-                buf.extend_from_slice(format!("${}\r\n{}\r\n", value.len(), value).as_bytes());
-            }
-            Self::Get(None) => {
-                buf.extend_from_slice(b"$-1\r\n");
-            }
-        }
-        socket.write_all(&buf).await.map_err(Error::from)
-    }
-}
+use response::Response;
 
 fn process_request<'a>(
     request: Request<'a>,
-    store: Arc<Mutex<HashMap<String, String>>>,
+    store: Arc<Mutex<HashMap<String, (String, Option<SystemTime>)>>>,
 ) -> Response<'a> {
     match request {
         Request::Ping => Response::Pong,
-        Request::Echo(echo) => Response::Echo(echo),
-        Request::Set(key, value) => {
+        Request::Echo(echo) => Response::Echo(redis_types::BulkString(Some(echo))),
+        Request::Set(key, value, expire) => {
             let mut unlocked_store = store.lock().unwrap();
-            unlocked_store.insert(key.to_string(), value.to_string());
+            unlocked_store.insert(key.to_string(), (value.to_string(), expire));
             Response::Set
         }
         Request::Get(key) => {
             let unlocked_store = store.lock().unwrap();
-            let value = unlocked_store.get(key);
-            Response::Get(value.cloned())
+            match unlocked_store.get(key) {
+                Some((value, Some(expire))) if *expire > SystemTime::now() => {
+                    Response::Get(Some(value.clone()))
+                }
+                Some((value, None)) => Response::Get(Some(value.clone())),
+                _ => Response::Get(None),
+            }
         }
     }
 }
 
 async fn handle_connection(
     mut socket: TcpStream,
-    store: Arc<Mutex<HashMap<String, String>>>,
+    store: Arc<Mutex<HashMap<String, (String, Option<SystemTime>)>>>,
 ) -> Result<()> {
     loop {
         let mut buffer = [0u8; 1024];
