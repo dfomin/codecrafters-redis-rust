@@ -1,32 +1,32 @@
 #![allow(unused_imports)]
 use std::io::{Read, Result, Write};
-use std::net::{TcpListener, TcpStream};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
 
-fn handle_connection(mut stream: TcpStream) -> Result<()> {
+async fn handle_connection(mut socket: TcpStream) -> Result<()> {
     loop {
         let mut buffer = [0u8; 1024];
-        let size = stream.read(&mut buffer)?;
+        let size = socket.read(&mut buffer).await?;
         if size == 0 {
             break;
         }
-        stream.write_all(b"+PONG\r\n")?;
+        socket.write_all(b"+PONG\r\n").await?;
     }
     Ok(())
 }
 
-fn main() -> Result<()> {
-    let listener = TcpListener::bind("127.0.0.1:6379").expect("Listener should be created");
+#[tokio::main]
+async fn main() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:6379").await?;
 
-    for stream in listener.incoming() {
-        match stream {
-            Ok(stream) => {
-                handle_connection(stream)?;
-            }
-            Err(e) => {
-                println!("error: {}", e);
-            }
-        }
+    loop {
+        let (socket, _) = listener.accept().await?;
+        tokio::spawn(async move {
+            handle_connection(socket)
+                .await
+                .expect("Connection is handled correctly");
+        });
     }
-
-    Ok(())
 }
