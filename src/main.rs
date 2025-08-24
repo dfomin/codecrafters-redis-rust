@@ -1,37 +1,24 @@
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+use anyhow::{Error, Result};
 use bytes::BytesMut;
-use std::io::Result;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
 
-enum Request<'a> {
-    Ping,
-    Echo(&'a str),
-}
+mod request;
 
-impl<'a> Request<'a> {
-    fn parse(data: &'a str) -> Option<Request<'a>> {
-        if &data[..1] == "*" {
-            let mut parts = data[1..].split("\r\n");
-            let _count = parts.next().unwrap().parse::<i32>().unwrap();
-            let values = parts.collect::<Vec<_>>();
-            if values.len() == 3 && values[1].to_lowercase() == "ping" {
-                Some(Request::Ping)
-            } else if values.len() == 5 && values[1].to_lowercase() == "echo" {
-                Some(Request::Echo(values[3]))
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    }
-}
+use request::Request;
 
 enum Response<'a> {
     Pong,
     Echo(&'a str),
+    Set,
+    Get(Option<String>),
 }
 
 impl<'a> Response<'a> {
@@ -42,30 +29,51 @@ impl<'a> Response<'a> {
             Self::Echo(echo) => {
                 buf.extend_from_slice(format!("${}\r\n{}\r\n", echo.len(), echo).as_bytes());
             }
+            Self::Set => buf.extend_from_slice(b"+OK\r\n"),
+            Self::Get(Some(value)) => {
+                buf.extend_from_slice(format!("${}\r\n{}\r\n", value.len(), value).as_bytes());
+            }
+            Self::Get(None) => {
+                buf.extend_from_slice(b"$-1\r\n");
+            }
         }
-        socket.write_all(&buf).await
+        socket.write_all(&buf).await.map_err(Error::from)
     }
 }
 
-async fn process_request<'a>(request: Request<'a>) -> Response<'a> {
+fn process_request<'a>(
+    request: Request<'a>,
+    store: Arc<Mutex<HashMap<String, String>>>,
+) -> Response<'a> {
     match request {
         Request::Ping => Response::Pong,
         Request::Echo(echo) => Response::Echo(echo),
+        Request::Set(key, value) => {
+            let mut unlocked_store = store.lock().unwrap();
+            unlocked_store.insert(key.to_string(), value.to_string());
+            Response::Set
+        }
+        Request::Get(key) => {
+            let unlocked_store = store.lock().unwrap();
+            let value = unlocked_store.get(key);
+            Response::Get(value.cloned())
+        }
     }
 }
 
-async fn handle_connection(mut socket: TcpStream) -> Result<()> {
+async fn handle_connection(
+    mut socket: TcpStream,
+    store: Arc<Mutex<HashMap<String, String>>>,
+) -> Result<()> {
     loop {
         let mut buffer = [0u8; 1024];
         let size = socket.read(&mut buffer).await?;
         if size == 0 {
             break;
         }
-        let data = std::str::from_utf8(&buffer[..size]).expect("Input should be utf8 string");
-        if let Some(request) = Request::parse(data) {
-            let response = process_request(request).await;
-            response.write_to(&mut socket).await?;
-        }
+        let request = Request::parse(&buffer[..size])?;
+        let response = process_request(request, Arc::clone(&store));
+        response.write_to(&mut socket).await?;
     }
     Ok(())
 }
@@ -73,11 +81,13 @@ async fn handle_connection(mut socket: TcpStream) -> Result<()> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:6379").await?;
+    let store = Arc::new(Mutex::new(HashMap::new()));
 
     loop {
         let (socket, _) = listener.accept().await?;
+        let store = Arc::clone(&store);
         tokio::spawn(async move {
-            handle_connection(socket)
+            handle_connection(socket, store)
                 .await
                 .expect("Connection is handled correctly");
         });
