@@ -1,5 +1,6 @@
 mod redis_types;
 mod request;
+mod resp_types;
 mod response;
 
 use std::{
@@ -17,26 +18,53 @@ use tokio::{
 use request::Request;
 use response::Response;
 
+use crate::redis_types::RedisType;
+
 fn process_request<'a>(
     request: Request<'a>,
-    store: Arc<Mutex<HashMap<String, (String, Option<SystemTime>)>>>,
+    store: Arc<Mutex<HashMap<String, RedisType>>>,
+    expire_store: Arc<Mutex<HashMap<String, SystemTime>>>,
 ) -> Response<'a> {
     match request {
         Request::Ping => Response::Pong,
-        Request::Echo(echo) => Response::Echo(redis_types::BulkString(Some(echo))),
+        Request::Echo(echo) => Response::Echo(resp_types::BulkString(Some(echo))),
         Request::Set(key, value, expire) => {
             let mut unlocked_store = store.lock().unwrap();
-            unlocked_store.insert(key.to_string(), (value.to_string(), expire));
+            let mut unlocked_expire = expire_store.lock().unwrap();
+            unlocked_store.insert(key.to_string(), RedisType::String(value.to_string()));
+            if let Some(expire) = expire {
+                unlocked_expire.insert(key.to_string(), expire);
+            }
             Response::Set
         }
         Request::Get(key) => {
-            let unlocked_store = store.lock().unwrap();
-            match unlocked_store.get(key) {
-                Some((value, Some(expire))) if *expire > SystemTime::now() => {
+            let mut unlocked_expire = expire_store.lock().unwrap();
+            let mut unlocked_store = store.lock().unwrap();
+            match (unlocked_store.get(key), unlocked_expire.get(key)) {
+                (Some(RedisType::String(value)), Some(expire)) if *expire > SystemTime::now() => {
                     Response::Get(Some(value.clone()))
                 }
-                Some((value, None)) => Response::Get(Some(value.clone())),
+                (Some(_), Some(_)) => {
+                    unlocked_store.remove(key);
+                    unlocked_expire.remove(key);
+                    Response::Get(None)
+                }
+                (Some(RedisType::String(value)), None) => Response::Get(Some(value.clone())),
                 _ => Response::Get(None),
+            }
+        }
+        Request::Rpush(key, values) => {
+            let mut unlocked_store = store.lock().unwrap();
+            if let Some(RedisType::List(list)) = unlocked_store.get_mut(key) {
+                list.extend(values.iter().map(|x| x.to_string()));
+                Response::Rpush(resp_types::Integer(list.len() as i64))
+            } else {
+                let size = values.len() as i64;
+                unlocked_store.insert(
+                    key.to_string(),
+                    RedisType::List(values.into_iter().map(String::from).collect()),
+                );
+                Response::Rpush(resp_types::Integer(size))
             }
         }
     }
@@ -44,7 +72,8 @@ fn process_request<'a>(
 
 async fn handle_connection(
     mut socket: TcpStream,
-    store: Arc<Mutex<HashMap<String, (String, Option<SystemTime>)>>>,
+    store: Arc<Mutex<HashMap<String, RedisType>>>,
+    expire_store: Arc<Mutex<HashMap<String, SystemTime>>>,
 ) -> Result<()> {
     loop {
         let mut buffer = [0u8; 1024];
@@ -53,7 +82,7 @@ async fn handle_connection(
             break;
         }
         let request = Request::parse(&buffer[..size])?;
-        let response = process_request(request, Arc::clone(&store));
+        let response = process_request(request, Arc::clone(&store), Arc::clone(&expire_store));
         response.write_to(&mut socket).await?;
     }
     Ok(())
@@ -63,12 +92,14 @@ async fn handle_connection(
 async fn main() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:6379").await?;
     let store = Arc::new(Mutex::new(HashMap::new()));
+    let expire_store = Arc::new(Mutex::new(HashMap::new()));
 
     loop {
         let (socket, _) = listener.accept().await?;
         let store = Arc::clone(&store);
+        let expire_store = Arc::clone(&expire_store);
         tokio::spawn(async move {
-            handle_connection(socket, store)
+            handle_connection(socket, store, expire_store)
                 .await
                 .expect("Connection is handled correctly");
         });

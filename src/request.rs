@@ -2,13 +2,14 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Error, Result};
 
-use crate::redis_types::parse_array;
+use crate::resp_types::parse_array;
 
 pub enum Request<'a> {
     Ping,
     Echo(&'a str),
     Set(&'a str, &'a str, Option<SystemTime>),
     Get(&'a str),
+    Rpush(&'a str, Vec<&'a str>),
 }
 
 impl<'a> Request<'a> {
@@ -36,6 +37,8 @@ impl<'a> Request<'a> {
                     return Ok(Request::Set(array[1], array[2], Some(expire)));
                 } else if array.len() == 2 && array[0].to_lowercase() == "get" {
                     return Ok(Request::Get(array[1]));
+                } else if array[0].to_lowercase() == "rpush" && array.len() > 2 {
+                    return Ok(Request::Rpush(array[1], array[2..].to_vec()));
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));
