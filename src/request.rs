@@ -10,6 +10,7 @@ pub enum Request<'a> {
     Set(&'a str, &'a str, Option<SystemTime>),
     Get(&'a str),
     Rpush(&'a str, Vec<&'a str>),
+    Lrange(&'a str, i64, i64),
 }
 
 impl<'a> Request<'a> {
@@ -37,8 +38,13 @@ impl<'a> Request<'a> {
                     return Ok(Request::Set(array[1], array[2], Some(expire)));
                 } else if array.len() == 2 && array[0].to_lowercase() == "get" {
                     return Ok(Request::Get(array[1]));
-                } else if array[0].to_lowercase() == "rpush" && array.len() > 2 {
+                } else if array.len() > 2 && array[0].to_lowercase() == "rpush" {
                     return Ok(Request::Rpush(array[1], array[2..].to_vec()));
+                } else if array.len() == 4 && array[0].to_lowercase() == "lrange" {
+                    let key = array[1];
+                    let start = array[2].parse()?;
+                    let end = array[3].parse()?;
+                    return Ok(Request::Lrange(key, start, end));
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));

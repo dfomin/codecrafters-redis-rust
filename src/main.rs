@@ -18,7 +18,7 @@ use tokio::{
 use request::Request;
 use response::Response;
 
-use crate::redis_types::RedisType;
+use crate::{redis_types::RedisType, resp_types::RespType};
 
 fn process_request<'a>(
     request: Request<'a>,
@@ -27,7 +27,7 @@ fn process_request<'a>(
 ) -> Response<'a> {
     match request {
         Request::Ping => Response::Pong,
-        Request::Echo(echo) => Response::Echo(resp_types::BulkString(Some(echo))),
+        Request::Echo(echo) => Response::Echo(resp_types::BulkString(Some(echo.to_string()))),
         Request::Set(key, value, expire) => {
             let mut unlocked_store = store.lock().unwrap();
             let mut unlocked_expire = expire_store.lock().unwrap();
@@ -65,6 +65,31 @@ fn process_request<'a>(
                     RedisType::List(values.into_iter().map(String::from).collect()),
                 );
                 Response::Rpush(resp_types::Integer(size))
+            }
+        }
+        Request::Lrange(key, start, end) => {
+            if start > end {
+                Response::Lrange(resp_types::Array(Some(Vec::new())))
+            } else {
+                let unlocked_store = store.lock().unwrap();
+                if let Some(RedisType::List(list)) = unlocked_store.get(key) {
+                    if start >= list.len() as i64 {
+                        Response::Lrange(resp_types::Array(Some(Vec::new())))
+                    } else {
+                        let start = start as usize;
+                        let end = list.len().min(end as usize + 1);
+                        Response::Lrange(resp_types::Array(Some(
+                            list[start..end]
+                                .iter()
+                                .map(|x| {
+                                    RespType::BulkString(resp_types::BulkString(Some(x.clone())))
+                                })
+                                .collect(),
+                        )))
+                    }
+                } else {
+                    Response::Lrange(resp_types::Array(Some(Vec::new())))
+                }
             }
         }
     }

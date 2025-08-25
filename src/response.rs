@@ -2,14 +2,15 @@ use anyhow::{Error, Result};
 use bytes::BytesMut;
 use tokio::{io::AsyncWriteExt, net::TcpStream};
 
-use crate::resp_types::{BulkString, Integer, RespType, SimpleString};
+use crate::resp_types::{Array, BulkString, Integer, RespType, SimpleString};
 
 pub enum Response<'a> {
     Pong,
-    Echo(BulkString<'a>),
+    Echo(BulkString),
     Set,
     Get(Option<String>),
     Rpush(Integer),
+    Lrange(Array<'a>),
 }
 
 impl<'a> Response<'a> {
@@ -22,11 +23,12 @@ impl<'a> Response<'a> {
             }
             Self::Set => RespType::SimpleString(SimpleString("OK")).write_bytes(&mut buf),
             Self::Get(value) => {
-                RespType::BulkString(BulkString(value.as_deref())).write_bytes(&mut buf);
+                RespType::BulkString(BulkString(value)).write_bytes(&mut buf);
             }
             Self::Rpush(value) => {
                 RespType::Integer(value).write_bytes(&mut buf);
             }
+            Self::Lrange(values) => RespType::Array(values).write_bytes(&mut buf),
         }
         socket.write_all(&buf).await.map_err(Error::from)
     }
