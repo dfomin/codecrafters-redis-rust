@@ -68,18 +68,28 @@ fn process_request<'a>(
             }
         }
         Request::Lrange(key, start, end) => {
-            if start > end {
-                Response::Lrange(resp_types::Array(Some(Vec::new())))
-            } else {
-                let unlocked_store = store.lock().unwrap();
-                if let Some(RedisType::List(list)) = unlocked_store.get(key) {
-                    if start >= list.len() as i64 {
+            let unlocked_store = store.lock().unwrap();
+            if let Some(RedisType::List(list)) = unlocked_store.get(key) {
+                if start >= list.len() as i64 {
+                    Response::Lrange(resp_types::Array(Some(Vec::new())))
+                } else {
+                    let start = if start >= 0 {
+                        start
+                    } else {
+                        (list.len() as i64 + start).max(0)
+                    } as usize;
+
+                    let end = if end >= 0 {
+                        end.min(list.len() as i64 - 1)
+                    } else {
+                        (list.len() as i64 + end).max(0)
+                    } as usize;
+
+                    if start > end {
                         Response::Lrange(resp_types::Array(Some(Vec::new())))
                     } else {
-                        let start = start as usize;
-                        let end = list.len().min(end as usize + 1);
                         Response::Lrange(resp_types::Array(Some(
-                            list[start..end]
+                            list[start..=end]
                                 .iter()
                                 .map(|x| {
                                     RespType::BulkString(resp_types::BulkString(Some(x.clone())))
@@ -87,9 +97,9 @@ fn process_request<'a>(
                                 .collect(),
                         )))
                     }
-                } else {
-                    Response::Lrange(resp_types::Array(Some(Vec::new())))
                 }
+            } else {
+                Response::Lrange(resp_types::Array(Some(Vec::new())))
             }
         }
     }
