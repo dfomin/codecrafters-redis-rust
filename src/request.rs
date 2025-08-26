@@ -13,7 +13,7 @@ pub enum Request<'a> {
     Lpush(&'a str, Vec<&'a str>),
     Lrange(&'a str, i64, i64),
     Llen(&'a str),
-    Lpop(&'a str),
+    Lpop(&'a str, Option<i64>),
 }
 
 impl<'a> Request<'a> {
@@ -52,8 +52,13 @@ impl<'a> Request<'a> {
                     return Ok(Request::Lrange(key, start, end));
                 } else if array.len() == 2 && array[0].to_lowercase() == "llen" {
                     return Ok(Request::Llen(array[1]));
-                } else if array.len() == 2 && array[0].to_lowercase() == "lpop" {
-                    return Ok(Request::Lpop(array[1]));
+                } else if array.len() > 1 && array[0].to_lowercase() == "lpop" {
+                    let count = if array.len() == 3 {
+                        Some(array[2].parse()?)
+                    } else {
+                        None
+                    };
+                    return Ok(Request::Lpop(array[1], count));
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));

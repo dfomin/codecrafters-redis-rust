@@ -18,7 +18,10 @@ use tokio::{
 use request::Request;
 use response::Response;
 
-use crate::{redis_types::RedisType, resp_types::RespType};
+use crate::{
+    redis_types::RedisType,
+    resp_types::{Array, BulkString, Integer, RespType},
+};
 
 fn process_request<'a>(
     request: Request<'a>,
@@ -27,7 +30,7 @@ fn process_request<'a>(
 ) -> Response<'a> {
     match request {
         Request::Ping => Response::Pong,
-        Request::Echo(echo) => Response::Echo(resp_types::BulkString(Some(echo.to_string()))),
+        Request::Echo(echo) => Response::Echo(BulkString(Some(echo.to_string()))),
         Request::Set(key, value, expire) => {
             let mut unlocked_store = store.lock().unwrap();
             let mut unlocked_expire = expire_store.lock().unwrap();
@@ -57,14 +60,14 @@ fn process_request<'a>(
             let mut unlocked_store = store.lock().unwrap();
             if let Some(RedisType::List(list)) = unlocked_store.get_mut(key) {
                 list.extend(values.iter().map(|x| x.to_string()));
-                Response::Rpush(resp_types::Integer(list.len() as i64))
+                Response::Rpush(Integer(list.len() as i64))
             } else {
                 let size = values.len() as i64;
                 unlocked_store.insert(
                     key.to_string(),
                     RedisType::List(values.into_iter().map(String::from).collect()),
                 );
-                Response::Rpush(resp_types::Integer(size))
+                Response::Rpush(Integer(size))
             }
         }
         Request::Lpush(key, values) => {
@@ -73,21 +76,21 @@ fn process_request<'a>(
                 for value in values {
                     list.push_front(value.to_string());
                 }
-                Response::Lpush(resp_types::Integer(list.len() as i64))
+                Response::Lpush(Integer(list.len() as i64))
             } else {
                 let size = values.len() as i64;
                 unlocked_store.insert(
                     key.to_string(),
                     RedisType::List(values.into_iter().rev().map(String::from).collect()),
                 );
-                Response::Lpush(resp_types::Integer(size))
+                Response::Lpush(Integer(size))
             }
         }
         Request::Lrange(key, start, end) => {
             let unlocked_store = store.lock().unwrap();
             if let Some(RedisType::List(list)) = unlocked_store.get(key) {
                 if start >= list.len() as i64 {
-                    Response::Lrange(resp_types::Array(Some(Vec::new())))
+                    Response::Lrange(Array(Some(Vec::new())))
                 } else {
                     let start = if start >= 0 {
                         start
@@ -102,36 +105,46 @@ fn process_request<'a>(
                     } as usize;
 
                     if start > end {
-                        Response::Lrange(resp_types::Array(Some(Vec::new())))
+                        Response::Lrange(Array(Some(Vec::new())))
                     } else {
-                        Response::Lrange(resp_types::Array(Some(
+                        Response::Lrange(Array(Some(
                             list.range(start..=end)
-                                .map(|x| {
-                                    RespType::BulkString(resp_types::BulkString(Some(x.clone())))
-                                })
+                                .map(|x| RespType::BulkString(BulkString(Some(x.clone()))))
                                 .collect(),
                         )))
                     }
                 }
             } else {
-                Response::Lrange(resp_types::Array(Some(Vec::new())))
+                Response::Lrange(Array(Some(Vec::new())))
             }
         }
         Request::Llen(key) => {
             let unlocked_store = store.lock().unwrap();
             if let Some(RedisType::List(list)) = unlocked_store.get(key) {
-                Response::Llen(resp_types::Integer(list.len() as i64))
+                Response::Llen(Integer(list.len() as i64))
             } else {
-                Response::Llen(resp_types::Integer(0))
+                Response::Llen(Integer(0))
             }
         }
-        Request::Lpop(key) => {
+        Request::Lpop(key, count) => {
             let mut unlocked_store = store.lock().unwrap();
             if let Some(RedisType::List(list)) = unlocked_store.get_mut(key) {
-                let result = list.pop_front();
-                Response::Lpop(resp_types::BulkString(result))
+                if let Some(count) = count {
+                    let mut result = Vec::new();
+                    for _ in 0..count {
+                        if let Some(value) = list.pop_front() {
+                            result.push(RespType::BulkString(BulkString(Some(value.to_string()))));
+                        } else {
+                            break;
+                        }
+                    }
+                    Response::Lpop(RespType::Array(Array(Some(result))))
+                } else {
+                    let result = list.pop_front();
+                    Response::Lpop(RespType::BulkString(BulkString(result)))
+                }
             } else {
-                Response::Lpop(resp_types::BulkString(None))
+                Response::Lpop(RespType::BulkString(BulkString(None)))
             }
         }
     }

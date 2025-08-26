@@ -13,7 +13,7 @@ pub enum Response<'a> {
     Lpush(Integer),
     Lrange(Array<'a>),
     Llen(Integer),
-    Lpop(BulkString),
+    Lpop(RespType<'a>),
 }
 
 impl<'a> Response<'a> {
@@ -21,22 +21,16 @@ impl<'a> Response<'a> {
         let mut buf = BytesMut::new();
         match self {
             Self::Pong => RespType::SimpleString(SimpleString("PONG")).write_bytes(&mut buf),
-            Self::Echo(echo) => {
-                RespType::BulkString(echo).write_bytes(&mut buf);
-            }
+            Self::Echo(echo) => RespType::BulkString(echo).write_bytes(&mut buf),
             Self::Set => RespType::SimpleString(SimpleString("OK")).write_bytes(&mut buf),
-            Self::Get(value) => {
-                RespType::BulkString(BulkString(value)).write_bytes(&mut buf);
-            }
-            Self::Rpush(value) => {
-                RespType::Integer(value).write_bytes(&mut buf);
-            }
-            Self::Lpush(value) => {
-                RespType::Integer(value).write_bytes(&mut buf);
-            }
+            Self::Get(value) => RespType::BulkString(BulkString(value)).write_bytes(&mut buf),
+            Self::Rpush(value) => RespType::Integer(value).write_bytes(&mut buf),
+            Self::Lpush(value) => RespType::Integer(value).write_bytes(&mut buf),
             Self::Lrange(values) => RespType::Array(values).write_bytes(&mut buf),
             Self::Llen(value) => RespType::Integer(value).write_bytes(&mut buf),
-            Self::Lpop(value) => RespType::BulkString(value).write_bytes(&mut buf),
+            Self::Lpop(value @ RespType::BulkString(_)) => value.write_bytes(&mut buf),
+            Self::Lpop(value @ RespType::Array(_)) => value.write_bytes(&mut buf),
+            Self::Lpop(_) => panic!("Unexpected LPOP value"),
         }
         socket.write_all(&buf).await.map_err(Error::from)
     }
