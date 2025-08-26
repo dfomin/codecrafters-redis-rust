@@ -125,6 +125,15 @@ fn process_request<'a>(
                 Response::Llen(resp_types::Integer(0))
             }
         }
+        Request::Lpop(key) => {
+            let mut unlocked_store = store.lock().unwrap();
+            if let Some(RedisType::List(list)) = unlocked_store.get_mut(key) {
+                let result = list.pop_front();
+                Response::Lpop(resp_types::BulkString(result))
+            } else {
+                Response::Lpop(resp_types::BulkString(None))
+            }
+        }
     }
 }
 
