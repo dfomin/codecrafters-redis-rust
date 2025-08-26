@@ -12,6 +12,7 @@ pub enum Response<'a> {
     Rpush(Integer),
     Lpush(Integer),
     Lrange(Array<'a>),
+    Llen(Integer),
 }
 
 impl<'a> Response<'a> {
@@ -33,6 +34,7 @@ impl<'a> Response<'a> {
                 RespType::Integer(value).write_bytes(&mut buf);
             }
             Self::Lrange(values) => RespType::Array(values).write_bytes(&mut buf),
+            Self::Llen(value) => RespType::Integer(value).write_bytes(&mut buf),
         }
         socket.write_all(&buf).await.map_err(Error::from)
     }

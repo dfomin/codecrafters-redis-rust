@@ -117,6 +117,14 @@ fn process_request<'a>(
                 Response::Lrange(resp_types::Array(Some(Vec::new())))
             }
         }
+        Request::Llen(key) => {
+            let unlocked_store = store.lock().unwrap();
+            if let Some(RedisType::List(list)) = unlocked_store.get(key) {
+                Response::Llen(resp_types::Integer(list.len() as i64))
+            } else {
+                Response::Llen(resp_types::Integer(0))
+            }
+        }
     }
 }
 
