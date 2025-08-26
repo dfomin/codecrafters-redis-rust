@@ -67,6 +67,22 @@ fn process_request<'a>(
                 Response::Rpush(resp_types::Integer(size))
             }
         }
+        Request::Lpush(key, values) => {
+            let mut unlocked_store = store.lock().unwrap();
+            if let Some(RedisType::List(list)) = unlocked_store.get_mut(key) {
+                for value in values {
+                    list.push_front(value.to_string());
+                }
+                Response::Lpush(resp_types::Integer(list.len() as i64))
+            } else {
+                let size = values.len() as i64;
+                unlocked_store.insert(
+                    key.to_string(),
+                    RedisType::List(values.into_iter().rev().map(String::from).collect()),
+                );
+                Response::Lpush(resp_types::Integer(size))
+            }
+        }
         Request::Lrange(key, start, end) => {
             let unlocked_store = store.lock().unwrap();
             if let Some(RedisType::List(list)) = unlocked_store.get(key) {
@@ -89,8 +105,7 @@ fn process_request<'a>(
                         Response::Lrange(resp_types::Array(Some(Vec::new())))
                     } else {
                         Response::Lrange(resp_types::Array(Some(
-                            list[start..=end]
-                                .iter()
+                            list.range(start..=end)
                                 .map(|x| {
                                     RespType::BulkString(resp_types::BulkString(Some(x.clone())))
                                 })

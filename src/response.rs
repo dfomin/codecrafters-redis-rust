@@ -10,6 +10,7 @@ pub enum Response<'a> {
     Set,
     Get(Option<String>),
     Rpush(Integer),
+    Lpush(Integer),
     Lrange(Array<'a>),
 }
 
@@ -26,6 +27,9 @@ impl<'a> Response<'a> {
                 RespType::BulkString(BulkString(value)).write_bytes(&mut buf);
             }
             Self::Rpush(value) => {
+                RespType::Integer(value).write_bytes(&mut buf);
+            }
+            Self::Lpush(value) => {
                 RespType::Integer(value).write_bytes(&mut buf);
             }
             Self::Lrange(values) => RespType::Array(values).write_bytes(&mut buf),

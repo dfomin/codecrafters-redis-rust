@@ -1,4 +1,6 @@
+use std::collections::VecDeque;
+
 pub enum RedisType {
     String(String),
-    List(Vec<String>),
+    List(VecDeque<String>),
 }
