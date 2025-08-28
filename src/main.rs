@@ -4,7 +4,7 @@ mod resp_types;
 mod response;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::SystemTime,
 };
@@ -13,6 +13,7 @@ use anyhow::Result;
 use tokio::{
     io::AsyncReadExt,
     net::{TcpListener, TcpStream},
+    sync::oneshot,
 };
 
 use request::Request;
@@ -23,10 +24,32 @@ use crate::{
     resp_types::{Array, BulkString, Integer, RespType},
 };
 
-fn process_request<'a>(
+struct Client {
+    tx: tokio::sync::oneshot::Sender<String>,
+}
+
+fn check_blocking_customers(
+    key: &str,
+    value: &str,
+    blpop_queue: Arc<Mutex<HashMap<String, VecDeque<Client>>>>,
+) -> bool {
+    if let Some(queue) = blpop_queue.lock().unwrap().get_mut(key) {
+        if let Some(client) = queue.pop_front() {
+            client.tx.send(value.to_string()).unwrap();
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    }
+}
+
+async fn process_request<'a>(
     request: Request<'a>,
     store: Arc<Mutex<HashMap<String, RedisType>>>,
     expire_store: Arc<Mutex<HashMap<String, SystemTime>>>,
+    blpop_queue: Arc<Mutex<HashMap<String, VecDeque<Client>>>>,
 ) -> Response<'a> {
     match request {
         Request::Ping => Response::Pong,
@@ -59,30 +82,44 @@ fn process_request<'a>(
         Request::Rpush(key, values) => {
             let mut unlocked_store = store.lock().unwrap();
             if let Some(RedisType::List(list)) = unlocked_store.get_mut(key) {
-                list.extend(values.iter().map(|x| x.to_string()));
-                Response::Rpush(Integer(list.len() as i64))
+                let result = list.len() + values.len();
+                for value in values {
+                    if !check_blocking_customers(key, value, Arc::clone(&blpop_queue)) {
+                        list.push_back(value.to_string());
+                    }
+                }
+                Response::Rpush(Integer(result as i64))
             } else {
                 let size = values.len() as i64;
-                unlocked_store.insert(
-                    key.to_string(),
-                    RedisType::List(values.into_iter().map(String::from).collect()),
-                );
+                let mut list = VecDeque::new();
+                for value in values.into_iter() {
+                    if !check_blocking_customers(key, value, Arc::clone(&blpop_queue)) {
+                        list.push_back(value.to_string());
+                    }
+                }
+                unlocked_store.insert(key.to_string(), RedisType::List(list));
                 Response::Rpush(Integer(size))
             }
         }
         Request::Lpush(key, values) => {
             let mut unlocked_store = store.lock().unwrap();
             if let Some(RedisType::List(list)) = unlocked_store.get_mut(key) {
+                let result = list.len() + values.len();
                 for value in values {
-                    list.push_front(value.to_string());
+                    if !check_blocking_customers(key, value, Arc::clone(&blpop_queue)) {
+                        list.push_front(value.to_string());
+                    }
                 }
-                Response::Lpush(Integer(list.len() as i64))
+                Response::Lpush(Integer(result as i64))
             } else {
                 let size = values.len() as i64;
-                unlocked_store.insert(
-                    key.to_string(),
-                    RedisType::List(values.into_iter().rev().map(String::from).collect()),
-                );
+                let mut list = VecDeque::new();
+                for value in values.into_iter() {
+                    if !check_blocking_customers(key, value, Arc::clone(&blpop_queue)) {
+                        list.push_front(value.to_string());
+                    }
+                }
+                unlocked_store.insert(key.to_string(), RedisType::List(list));
                 Response::Lpush(Integer(size))
             }
         }
@@ -147,6 +184,32 @@ fn process_request<'a>(
                 Response::Lpop(RespType::BulkString(BulkString(None)))
             }
         }
+        Request::Blpop(key) => {
+            {
+                let mut unlocked_store = store.lock().unwrap();
+                if let Some(RedisType::List(list)) = unlocked_store.get_mut(key) {
+                    if let Some(element) = list.pop_front() {
+                        return Response::Blpop(RespType::Array(Array(Some(vec![
+                            RespType::BulkString(BulkString(Some(key.to_string()))),
+                            RespType::BulkString(BulkString(Some(element))),
+                        ]))));
+                    }
+                }
+            }
+            let (tx, rx) = oneshot::channel();
+            {
+                let mut unlocked_blpop_queue = blpop_queue.lock().unwrap();
+                unlocked_blpop_queue
+                    .entry(key.to_string())
+                    .or_default()
+                    .push_back(Client { tx: tx });
+            }
+            let element = rx.await.unwrap();
+            Response::Blpop(RespType::Array(Array(Some(vec![
+                RespType::BulkString(BulkString(Some(key.to_string()))),
+                RespType::BulkString(BulkString(Some(element))),
+            ]))))
+        }
     }
 }
 
@@ -154,6 +217,7 @@ async fn handle_connection(
     mut socket: TcpStream,
     store: Arc<Mutex<HashMap<String, RedisType>>>,
     expire_store: Arc<Mutex<HashMap<String, SystemTime>>>,
+    blpop_queue: Arc<Mutex<HashMap<String, VecDeque<Client>>>>,
 ) -> Result<()> {
     loop {
         let mut buffer = [0u8; 1024];
@@ -162,8 +226,13 @@ async fn handle_connection(
             break;
         }
         let request = Request::parse(&buffer[..size])?;
-        let response = process_request(request, Arc::clone(&store), Arc::clone(&expire_store));
-        response.write_to(&mut socket).await?;
+        let response = process_request(
+            request,
+            Arc::clone(&store),
+            Arc::clone(&expire_store),
+            Arc::clone(&blpop_queue),
+        );
+        response.await.write_to(&mut socket).await?;
     }
     Ok(())
 }
@@ -173,13 +242,15 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:6379").await?;
     let store = Arc::new(Mutex::new(HashMap::new()));
     let expire_store = Arc::new(Mutex::new(HashMap::new()));
+    let blpop_queue = Arc::new(Mutex::new(HashMap::new()));
 
     loop {
         let (socket, _) = listener.accept().await?;
         let store = Arc::clone(&store);
         let expire_store = Arc::clone(&expire_store);
+        let blpop_queue = Arc::clone(&blpop_queue);
         tokio::spawn(async move {
-            handle_connection(socket, store, expire_store)
+            handle_connection(socket, store, expire_store, blpop_queue)
                 .await
                 .expect("Connection is handled correctly");
         });

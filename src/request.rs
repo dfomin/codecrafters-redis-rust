@@ -14,6 +14,7 @@ pub enum Request<'a> {
     Lrange(&'a str, i64, i64),
     Llen(&'a str),
     Lpop(&'a str, Option<i64>),
+    Blpop(&'a str),
 }
 
 impl<'a> Request<'a> {
@@ -59,6 +60,8 @@ impl<'a> Request<'a> {
                         None
                     };
                     return Ok(Request::Lpop(array[1], count));
+                } else if array.len() == 3 && array[0].to_lowercase() == "blpop" {
+                    return Ok(Request::Blpop(array[1]));
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));

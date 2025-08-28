@@ -14,6 +14,7 @@ pub enum Response<'a> {
     Lrange(Array<'a>),
     Llen(Integer),
     Lpop(RespType<'a>),
+    Blpop(RespType<'a>),
 }
 
 impl<'a> Response<'a> {
@@ -31,6 +32,9 @@ impl<'a> Response<'a> {
             Self::Lpop(value @ RespType::BulkString(_)) => value.write_bytes(&mut buf),
             Self::Lpop(value @ RespType::Array(_)) => value.write_bytes(&mut buf),
             Self::Lpop(_) => panic!("Unexpected LPOP value"),
+            Self::Blpop(value @ RespType::BulkString(_)) => value.write_bytes(&mut buf),
+            Self::Blpop(value @ RespType::Array(_)) => value.write_bytes(&mut buf),
+            Self::Blpop(_) => panic!("Unexpected BLPOP value"),
         }
         socket.write_all(&buf).await.map_err(Error::from)
     }
