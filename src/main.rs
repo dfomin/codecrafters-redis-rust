@@ -6,14 +6,15 @@ mod response;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::Result;
 use tokio::{
     io::AsyncReadExt,
     net::{TcpListener, TcpStream},
-    sync::oneshot,
+    sync::oneshot::{self, Sender},
+    time,
 };
 
 use request::Request;
@@ -25,7 +26,7 @@ use crate::{
 };
 
 struct Client {
-    tx: tokio::sync::oneshot::Sender<String>,
+    tx: Sender<String>,
 }
 
 fn check_blocking_customers(
@@ -184,7 +185,7 @@ async fn process_request<'a>(
                 Response::Lpop(RespType::BulkString(BulkString(None)))
             }
         }
-        Request::Blpop(key) => {
+        Request::Blpop(key, timeout) => {
             {
                 let mut unlocked_store = store.lock().unwrap();
                 if let Some(RedisType::List(list)) = unlocked_store.get_mut(key) {
@@ -204,11 +205,23 @@ async fn process_request<'a>(
                     .or_default()
                     .push_back(Client { tx: tx });
             }
-            let element = rx.await.unwrap();
-            Response::Blpop(RespType::Array(Array(Some(vec![
-                RespType::BulkString(BulkString(Some(key.to_string()))),
-                RespType::BulkString(BulkString(Some(element))),
-            ]))))
+            if let Some(timeout) = timeout {
+                match time::timeout(Duration::from_millis((timeout * 1000.0) as u64), rx).await {
+                    Ok(Ok(element)) => {
+                        let bulk_key = RespType::BulkString(BulkString(Some(key.to_string())));
+                        let bulk_value = RespType::BulkString(BulkString(Some(element)));
+                        let array = Array(Some(vec![bulk_key, bulk_value]));
+                        Response::Blpop(RespType::Array(array))
+                    }
+                    _ => Response::Blpop(RespType::Array(Array(None))),
+                }
+            } else {
+                let element = rx.await.unwrap();
+                Response::Blpop(RespType::Array(Array(Some(vec![
+                    RespType::BulkString(BulkString(Some(key.to_string()))),
+                    RespType::BulkString(BulkString(Some(element))),
+                ]))))
+            }
         }
     }
 }
