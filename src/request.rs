@@ -16,6 +16,7 @@ pub enum Request<'a> {
     Lpop(&'a str, Option<i64>),
     Blpop(&'a str, Option<f64>),
     Type(&'a str),
+    Xadd(&'a str, &'a str, Vec<(&'a str, &'a str)>),
 }
 
 impl<'a> Request<'a> {
@@ -25,6 +26,7 @@ impl<'a> Request<'a> {
             if data[index] == b'*' {
                 let (array, new_index) = parse_array(data, index + 1)?;
                 index = new_index;
+                println!("{:?}", array);
                 if array.len() == 1 && array[0].to_lowercase() == "ping" && index == data.len() {
                     return Ok(Request::Ping);
                 } else if array.len() == 2
@@ -70,6 +72,16 @@ impl<'a> Request<'a> {
                     return Ok(Request::Blpop(array[1], timeout));
                 } else if array.len() == 2 && array[0].to_lowercase() == "type" {
                     return Ok(Request::Type(array[1]));
+                } else if array.len() > 4
+                    && array[0].to_lowercase() == "xadd"
+                    && array.len() % 2 == 1
+                {
+                    let id = array[2];
+                    let pairs = array[3..]
+                        .windows(2)
+                        .map(|slice| (slice[0], slice[1]))
+                        .collect();
+                    return Ok(Request::Xadd(array[1], id, pairs));
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));

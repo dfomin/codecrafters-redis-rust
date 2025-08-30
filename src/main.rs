@@ -29,6 +29,11 @@ struct Client {
     tx: Sender<String>,
 }
 
+struct StreamEntry {
+    id: String,
+    values: Vec<(String, String)>,
+}
+
 fn check_blocking_customers(
     key: &str,
     value: &str,
@@ -37,13 +42,10 @@ fn check_blocking_customers(
     if let Some(queue) = blpop_queue.lock().unwrap().get_mut(key) {
         if let Some(client) = queue.pop_front() {
             client.tx.send(value.to_string()).unwrap();
-            true
-        } else {
-            false
+            return true;
         }
-    } else {
-        false
     }
+    false
 }
 
 async fn process_request<'a>(
@@ -51,6 +53,7 @@ async fn process_request<'a>(
     store: Arc<Mutex<HashMap<String, RedisType>>>,
     expire_store: Arc<Mutex<HashMap<String, SystemTime>>>,
     blpop_queue: Arc<Mutex<HashMap<String, VecDeque<Client>>>>,
+    stream_store: Arc<Mutex<HashMap<String, Vec<StreamEntry>>>>,
 ) -> Response<'a> {
     match request {
         Request::Ping => Response::Pong,
@@ -225,11 +228,28 @@ async fn process_request<'a>(
         }
         Request::Type(key) => {
             let unlocked_store = store.lock().unwrap();
+            let unlocked_stream_store = stream_store.lock().unwrap();
             if unlocked_store.get(key).is_some() {
                 Response::Type(SimpleString("string"))
+            } else if unlocked_stream_store.get(key).is_some() {
+                Response::Type(SimpleString("stream"))
             } else {
                 Response::Type(SimpleString("none"))
             }
+        }
+        Request::Xadd(key, id, values) => {
+            let mut unlocked_stream_store = stream_store.lock().unwrap();
+            unlocked_stream_store
+                .entry(key.to_string())
+                .or_default()
+                .push(StreamEntry {
+                    id: id.to_string(),
+                    values: values
+                        .into_iter()
+                        .map(|pair| (pair.0.to_string(), pair.1.to_string()))
+                        .collect(),
+                });
+            Response::Xadd(BulkString(Some(id.to_string())))
         }
     }
 }
@@ -239,6 +259,7 @@ async fn handle_connection(
     store: Arc<Mutex<HashMap<String, RedisType>>>,
     expire_store: Arc<Mutex<HashMap<String, SystemTime>>>,
     blpop_queue: Arc<Mutex<HashMap<String, VecDeque<Client>>>>,
+    stream_store: Arc<Mutex<HashMap<String, Vec<StreamEntry>>>>,
 ) -> Result<()> {
     loop {
         let mut buffer = [0u8; 1024];
@@ -252,6 +273,7 @@ async fn handle_connection(
             Arc::clone(&store),
             Arc::clone(&expire_store),
             Arc::clone(&blpop_queue),
+            Arc::clone(&stream_store),
         );
         response.await.write_to(&mut socket).await?;
     }
@@ -264,14 +286,16 @@ async fn main() -> Result<()> {
     let store = Arc::new(Mutex::new(HashMap::new()));
     let expire_store = Arc::new(Mutex::new(HashMap::new()));
     let blpop_queue = Arc::new(Mutex::new(HashMap::new()));
+    let stream_store = Arc::new(Mutex::new(HashMap::new()));
 
     loop {
         let (socket, _) = listener.accept().await?;
         let store = Arc::clone(&store);
         let expire_store = Arc::clone(&expire_store);
         let blpop_queue = Arc::clone(&blpop_queue);
+        let stream_store = Arc::clone(&stream_store);
         tokio::spawn(async move {
-            handle_connection(socket, store, expire_store, blpop_queue)
+            handle_connection(socket, store, expire_store, blpop_queue, stream_store)
                 .await
                 .expect("Connection is handled correctly");
         });
