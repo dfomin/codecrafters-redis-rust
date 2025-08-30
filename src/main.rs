@@ -22,7 +22,7 @@ use response::Response;
 
 use crate::{
     redis_types::RedisType,
-    resp_types::{Array, BulkString, Integer, RespType},
+    resp_types::{Array, BulkString, Integer, RespType, SimpleString},
 };
 
 struct Client {
@@ -221,6 +221,14 @@ async fn process_request<'a>(
                     RespType::BulkString(BulkString(Some(key.to_string()))),
                     RespType::BulkString(BulkString(Some(element))),
                 ]))))
+            }
+        }
+        Request::Type(key) => {
+            let unlocked_store = store.lock().unwrap();
+            if unlocked_store.get(key).is_some() {
+                Response::Type(SimpleString("string"))
+            } else {
+                Response::Type(SimpleString("none"))
             }
         }
     }

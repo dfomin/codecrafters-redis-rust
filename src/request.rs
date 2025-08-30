@@ -15,6 +15,7 @@ pub enum Request<'a> {
     Llen(&'a str),
     Lpop(&'a str, Option<i64>),
     Blpop(&'a str, Option<f64>),
+    Type(&'a str),
 }
 
 impl<'a> Request<'a> {
@@ -67,6 +68,8 @@ impl<'a> Request<'a> {
                         Some(array[2].parse().unwrap())
                     };
                     return Ok(Request::Blpop(array[1], timeout));
+                } else if array.len() == 2 && array[0].to_lowercase() == "type" {
+                    return Ok(Request::Type(array[1]));
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));
