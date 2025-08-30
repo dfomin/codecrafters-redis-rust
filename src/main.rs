@@ -39,10 +39,13 @@ fn check_blocking_customers(
     value: &str,
     blpop_queue: Arc<Mutex<HashMap<String, VecDeque<Client>>>>,
 ) -> bool {
-    if let Some(queue) = blpop_queue.lock().unwrap().get_mut(key) {
+    while let Some(queue) = blpop_queue.lock().unwrap().get_mut(key) {
         if let Some(client) = queue.pop_front() {
-            client.tx.send(value.to_string()).unwrap();
-            return true;
+            if client.tx.send(value.to_string()).is_ok() {
+                return true;
+            }
+        } else {
+            break;
         }
     }
     false
