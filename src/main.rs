@@ -2,6 +2,7 @@ mod redis_types;
 mod request;
 mod resp_types;
 mod response;
+mod stream;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -22,16 +23,12 @@ use response::Response;
 
 use crate::{
     redis_types::RedisType,
-    resp_types::{Array, BulkString, Integer, RespType, SimpleString},
+    resp_types::{Array, BulkString, Integer, RespType, SimpleError, SimpleString},
+    stream::{StreamEntry, StreamId},
 };
 
 struct Client {
     tx: Sender<String>,
-}
-
-struct StreamEntry {
-    id: String,
-    values: Vec<(String, String)>,
 }
 
 fn check_blocking_customers(
@@ -242,17 +239,24 @@ async fn process_request<'a>(
         }
         Request::Xadd(key, id, values) => {
             let mut unlocked_stream_store = stream_store.lock().unwrap();
-            unlocked_stream_store
-                .entry(key.to_string())
-                .or_default()
-                .push(StreamEntry {
-                    id: id.to_string(),
-                    values: values
-                        .into_iter()
-                        .map(|pair| (pair.0.to_string(), pair.1.to_string()))
-                        .collect(),
-                });
-            Response::Xadd(BulkString(Some(id.to_string())))
+            let stream = unlocked_stream_store.entry(key.to_string()).or_default();
+            if StreamId::default() == id {
+                let message = "ERR The ID specified in XADD must be greater than 0-0";
+                return Response::Xadd(RespType::SimpleError(SimpleError(message)));
+            } else if let Some(last) = stream.last() {
+                if last.id >= id {
+                    let message = "ERR The ID specified in XADD is equal or smaller than the target stream top item";
+                    return Response::Xadd(RespType::SimpleError(SimpleError(message)));
+                }
+            }
+            stream.push(StreamEntry {
+                id,
+                values: values
+                    .into_iter()
+                    .map(|pair| (pair.0.to_string(), pair.1.to_string()))
+                    .collect(),
+            });
+            Response::Xadd(RespType::BulkString(BulkString(Some(id.to_string()))))
         }
     }
 }

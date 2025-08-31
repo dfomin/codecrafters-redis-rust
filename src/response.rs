@@ -16,7 +16,7 @@ pub enum Response<'a> {
     Lpop(RespType<'a>),
     Blpop(RespType<'a>),
     Type(SimpleString<'a>),
-    Xadd(BulkString),
+    Xadd(RespType<'a>),
 }
 
 impl<'a> Response<'a> {
@@ -38,7 +38,9 @@ impl<'a> Response<'a> {
             Self::Blpop(value @ RespType::Array(_)) => value.write_bytes(&mut buf),
             Self::Blpop(_) => panic!("Unexpected BLPOP value"),
             Self::Type(value) => RespType::SimpleString(value).write_bytes(&mut buf),
-            Self::Xadd(value) => RespType::BulkString(value).write_bytes(&mut buf),
+            Self::Xadd(value @ RespType::BulkString(_)) => value.write_bytes(&mut buf),
+            Self::Xadd(value @ RespType::SimpleError(_)) => value.write_bytes(&mut buf),
+            Self::Xadd(_) => panic!("Unexpected XADD value"),
         }
         socket.write_all(&buf).await.map_err(Error::from)
     }

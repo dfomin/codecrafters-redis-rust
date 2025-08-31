@@ -1,8 +1,11 @@
-use std::time::{Duration, SystemTime};
+use std::{
+    string::ParseError,
+    time::{Duration, SystemTime},
+};
 
-use anyhow::{Error, Result};
+use anyhow::{anyhow, Error, Result};
 
-use crate::resp_types::parse_array;
+use crate::{resp_types::parse_array, stream::StreamId};
 
 pub enum Request<'a> {
     Ping,
@@ -16,7 +19,7 @@ pub enum Request<'a> {
     Lpop(&'a str, Option<i64>),
     Blpop(&'a str, Option<f64>),
     Type(&'a str),
-    Xadd(&'a str, &'a str, Vec<(&'a str, &'a str)>),
+    Xadd(&'a str, StreamId, Vec<(&'a str, &'a str)>),
 }
 
 impl<'a> Request<'a> {
@@ -76,7 +79,7 @@ impl<'a> Request<'a> {
                     && array[0].to_lowercase() == "xadd"
                     && array.len() % 2 == 1
                 {
-                    let id = array[2];
+                    let id = StreamId::parse(array[2]).ok_or_else(|| anyhow!("Wrong id"))?;
                     let pairs = array[3..]
                         .windows(2)
                         .map(|slice| (slice[0], slice[1]))

@@ -3,12 +3,14 @@ use bytes::BytesMut;
 
 pub struct Integer(pub i64);
 pub struct SimpleString<'a>(pub &'a str);
+pub struct SimpleError<'a>(pub &'a str);
 pub struct BulkString(pub Option<String>);
 pub struct Array<'a>(pub Option<Vec<RespType<'a>>>);
 
 pub enum RespType<'a> {
     Integer(Integer),
     SimpleString(SimpleString<'a>),
+    SimpleError(SimpleError<'a>),
     BulkString(BulkString),
     Array(Array<'a>),
 }
@@ -19,6 +21,9 @@ impl<'a> RespType<'a> {
             Self::Integer(value) => buf.extend_from_slice(format!(":{}\r\n", value.0).as_bytes()),
             Self::SimpleString(string) => {
                 buf.extend_from_slice(format!("+{}\r\n", string.0).as_bytes())
+            }
+            Self::SimpleError(string) => {
+                buf.extend_from_slice(format!("-{}\r\n", string.0).as_bytes())
             }
             Self::BulkString(BulkString(Some(string))) => {
                 buf.extend_from_slice(format!("${}\r\n{}\r\n", string.len(), string).as_bytes());
