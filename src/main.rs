@@ -24,7 +24,7 @@ use response::Response;
 use crate::{
     redis_types::RedisType,
     resp_types::{Array, BulkString, Integer, RespType, SimpleError, SimpleString},
-    stream::{StreamEntry, StreamId},
+    stream::{StreamEntry, StreamId, StreamIdState},
 };
 
 struct Client {
@@ -237,18 +237,45 @@ async fn process_request<'a>(
                 Response::Type(SimpleString("none"))
             }
         }
-        Request::Xadd(key, id, values) => {
+        Request::Xadd(key, id_state, values) => {
             let mut unlocked_stream_store = stream_store.lock().unwrap();
+            let default_stream_id = StreamId::default();
             let stream = unlocked_stream_store.entry(key.to_string()).or_default();
-            if StreamId::default() == id {
-                let message = "ERR The ID specified in XADD must be greater than 0-0";
-                return Response::Xadd(RespType::SimpleError(SimpleError(message)));
-            } else if let Some(last) = stream.last() {
-                if last.id >= id {
-                    let message = "ERR The ID specified in XADD is equal or smaller than the target stream top item";
+            let id = match (id_state, stream.last()) {
+                (StreamIdState::Complete(id), _) if id == default_stream_id => {
+                    let message = "ERR The ID specified in XADD must be greater than 0-0";
                     return Response::Xadd(RespType::SimpleError(SimpleError(message)));
                 }
-            }
+                (StreamIdState::Complete(id), None) => id,
+                (StreamIdState::Complete(id), Some(last)) => {
+                    if last.id >= id {
+                        let message = "ERR The ID specified in XADD is equal or smaller than the target stream top item";
+                        return Response::Xadd(RespType::SimpleError(SimpleError(message)));
+                    }
+                    id
+                }
+                (StreamIdState::OnlySequence(milliseconds_time), None) => StreamId {
+                    milliseconds_time,
+                    sequence_number: if milliseconds_time == 0 { 1 } else { 0 },
+                },
+                (StreamIdState::OnlySequence(milliseconds_time), Some(last)) => {
+                    if last.id.milliseconds_time > milliseconds_time {
+                        let message = "ERR The ID specified in XADD is equal or smaller than the target stream top item";
+                        return Response::Xadd(RespType::SimpleError(SimpleError(message)));
+                    } else if last.id.milliseconds_time == milliseconds_time {
+                        StreamId {
+                            milliseconds_time,
+                            sequence_number: last.id.sequence_number + 1,
+                        }
+                    } else {
+                        StreamId {
+                            milliseconds_time,
+                            sequence_number: 0,
+                        }
+                    }
+                }
+                _ => panic!("Not implemented"),
+            };
             stream.push(StreamEntry {
                 id,
                 values: values

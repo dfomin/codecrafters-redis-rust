@@ -1,21 +1,33 @@
 use std::fmt;
 
-#[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Clone, Copy, Default)]
-pub struct StreamId {
-    milliseconds_time: u64,
-    sequence_number: u64,
+pub enum StreamIdState {
+    WildCard,
+    OnlySequence(u64),
+    Complete(StreamId),
 }
 
-impl StreamId {
+impl StreamIdState {
     pub fn parse(s: &str) -> Option<Self> {
+        if s == "*" {
+            return Some(Self::WildCard);
+        }
         let (first, second) = s.split_once("-")?;
         let milliseconds_time = first.parse().ok()?;
+        if second == "*" {
+            return Some(Self::OnlySequence(milliseconds_time));
+        }
         let sequence_number = second.parse().ok()?;
-        Some(Self {
+        Some(Self::Complete(StreamId {
             milliseconds_time,
             sequence_number,
-        })
+        }))
     }
+}
+
+#[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Clone, Copy, Default)]
+pub struct StreamId {
+    pub milliseconds_time: u64,
+    pub sequence_number: u64,
 }
 
 impl fmt::Display for StreamId {
