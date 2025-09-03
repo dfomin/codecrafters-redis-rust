@@ -274,7 +274,28 @@ async fn process_request<'a>(
                         }
                     }
                 }
-                _ => panic!("Not implemented"),
+                (StreamIdState::WildCard, None) => StreamId {
+                    milliseconds_time: SystemTime::now()
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .unwrap()
+                        .as_millis() as u64,
+                    sequence_number: 0,
+                },
+                (StreamIdState::WildCard, Some(last)) => {
+                    let current_time = SystemTime::now()
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .unwrap()
+                        .as_millis() as u64;
+                    let milliseconds_time = current_time.max(last.id.milliseconds_time);
+                    StreamId {
+                        milliseconds_time: milliseconds_time,
+                        sequence_number: if last.id.milliseconds_time == milliseconds_time {
+                            last.id.sequence_number + 1
+                        } else {
+                            0
+                        },
+                    }
+                }
             };
             stream.push(StreamEntry {
                 id,
