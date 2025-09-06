@@ -20,7 +20,7 @@ pub enum Request<'a> {
     Blpop(&'a str, Option<f64>),
     Type(&'a str),
     Xadd(&'a str, StreamIdState, Vec<(&'a str, &'a str)>),
-    Xrange(&'a str, Option<StreamId>, StreamId),
+    Xrange(&'a str, Option<StreamId>, Option<StreamId>),
 }
 
 impl<'a> Request<'a> {
@@ -98,12 +98,16 @@ impl<'a> Request<'a> {
                             return Err(Error::msg("Wrong indices"));
                         }
                     };
-                    let end = if let Some(StreamIdState::Complete(end_index)) =
-                        StreamIdState::parse(array[3])
-                    {
-                        end_index
+                    let end = if array[3] == "+" {
+                        None
                     } else {
-                        return Err(Error::msg("Wrong indices"));
+                        if let Some(StreamIdState::Complete(end_index)) =
+                            StreamIdState::parse(array[3])
+                        {
+                            Some(end_index)
+                        } else {
+                            return Err(Error::msg("Wrong indices"));
+                        }
                     };
                     return Ok(Request::Xrange(array[1], start, end));
                 } else {

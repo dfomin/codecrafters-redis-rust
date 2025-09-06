@@ -315,9 +315,11 @@ async fn process_request<'a>(
                     if start_index.is_none() && stream[i].id >= start.unwrap_or_default() {
                         start_index = Some(i);
                     }
-                    if stream[i].id > end {
-                        end_index = Some(i);
-                        break;
+                    if let Some(end) = end {
+                        if stream[i].id > end {
+                            end_index = Some(i);
+                            break;
+                        }
                     }
                 }
                 match (start_index, end_index) {
