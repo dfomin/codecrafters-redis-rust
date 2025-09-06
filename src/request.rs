@@ -20,7 +20,7 @@ pub enum Request<'a> {
     Blpop(&'a str, Option<f64>),
     Type(&'a str),
     Xadd(&'a str, StreamIdState, Vec<(&'a str, &'a str)>),
-    Xrange(&'a str, StreamId, StreamId),
+    Xrange(&'a str, Option<StreamId>, StreamId),
 }
 
 impl<'a> Request<'a> {
@@ -87,17 +87,25 @@ impl<'a> Request<'a> {
                         .collect();
                     return Ok(Request::Xadd(array[1], id, pairs));
                 } else if array.len() == 4 && array[0].to_lowercase() == "xrange" {
-                    let start =
-                        StreamIdState::parse(array[2]).ok_or_else(|| anyhow!("Wrong index"))?;
-                    let end =
-                        StreamIdState::parse(array[3]).ok_or_else(|| anyhow!("Wrong index"))?;
-                    match (start, end) {
-                        (
-                            StreamIdState::Complete(start_index),
-                            StreamIdState::Complete(end_index),
-                        ) => return Ok(Request::Xrange(array[1], start_index, end_index)),
-                        _ => return Err(Error::msg("Wrong indices")),
-                    }
+                    let start = if array[2] == "-" {
+                        None
+                    } else {
+                        if let Some(StreamIdState::Complete(start_index)) =
+                            StreamIdState::parse(array[2])
+                        {
+                            Some(start_index)
+                        } else {
+                            return Err(Error::msg("Wrong indices"));
+                        }
+                    };
+                    let end = if let Some(StreamIdState::Complete(end_index)) =
+                        StreamIdState::parse(array[3])
+                    {
+                        end_index
+                    } else {
+                        return Err(Error::msg("Wrong indices"));
+                    };
+                    return Ok(Request::Xrange(array[1], start, end));
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));
