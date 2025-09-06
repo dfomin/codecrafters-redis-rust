@@ -306,6 +306,40 @@ async fn process_request<'a>(
             });
             Response::Xadd(RespType::BulkString(BulkString(Some(id.to_string()))))
         }
+        Request::Xrange(key, start, end) => {
+            let unlocked_stream_store = stream_store.lock().unwrap();
+            if let Some(stream) = unlocked_stream_store.get(key) {
+                let mut start_index: Option<usize> = None;
+                let mut end_index: Option<usize> = None;
+                for i in 0..stream.len() {
+                    if start_index.is_none() && stream[i].id >= start {
+                        start_index = Some(i);
+                    }
+                    if stream[i].id > end {
+                        end_index = Some(i);
+                        break;
+                    }
+                }
+                println!("{:?} {:?}", start_index, end_index);
+                match (start_index, end_index) {
+                    (None, None) => Response::Xrange(Array(Some(Vec::new()))),
+                    (Some(start_index), None) => Response::Xrange(Array(Some(
+                        stream[start_index..].into_iter().map(Into::into).collect(),
+                    ))),
+                    (None, Some(end_index)) => Response::Xrange(Array(Some(
+                        stream[..=end_index].into_iter().map(Into::into).collect(),
+                    ))),
+                    (Some(start_index), Some(end_index)) => Response::Xrange(Array(Some(
+                        stream[start_index..=end_index]
+                            .into_iter()
+                            .map(Into::into)
+                            .collect(),
+                    ))),
+                }
+            } else {
+                Response::Xrange(Array(Some(Vec::new())))
+            }
+        }
     }
 }
 

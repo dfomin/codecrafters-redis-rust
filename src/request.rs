@@ -2,7 +2,10 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{anyhow, Error, Result};
 
-use crate::{resp_types::parse_array, stream::StreamIdState};
+use crate::{
+    resp_types::parse_array,
+    stream::{StreamId, StreamIdState},
+};
 
 pub enum Request<'a> {
     Ping,
@@ -17,6 +20,7 @@ pub enum Request<'a> {
     Blpop(&'a str, Option<f64>),
     Type(&'a str),
     Xadd(&'a str, StreamIdState, Vec<(&'a str, &'a str)>),
+    Xrange(&'a str, StreamId, StreamId),
 }
 
 impl<'a> Request<'a> {
@@ -82,6 +86,18 @@ impl<'a> Request<'a> {
                         .map(|slice| (slice[0], slice[1]))
                         .collect();
                     return Ok(Request::Xadd(array[1], id, pairs));
+                } else if array.len() == 4 && array[0].to_lowercase() == "xrange" {
+                    let start =
+                        StreamIdState::parse(array[2]).ok_or_else(|| anyhow!("Wrong index"))?;
+                    let end =
+                        StreamIdState::parse(array[3]).ok_or_else(|| anyhow!("Wrong index"))?;
+                    match (start, end) {
+                        (
+                            StreamIdState::Complete(start_index),
+                            StreamIdState::Complete(end_index),
+                        ) => return Ok(Request::Xrange(array[1], start_index, end_index)),
+                        _ => return Err(Error::msg("Wrong indices")),
+                    }
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));

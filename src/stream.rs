@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::resp_types::{Array, BulkString, RespType};
+
 pub enum StreamIdState {
     WildCard,
     OnlySequence(u64),
@@ -39,4 +41,18 @@ impl fmt::Display for StreamId {
 pub struct StreamEntry {
     pub id: StreamId,
     pub values: Vec<(String, String)>,
+}
+
+impl<'a> From<&StreamEntry> for RespType<'a> {
+    fn from(value: &StreamEntry) -> Self {
+        let mut result: Vec<RespType<'a>> = Vec::new();
+        result.push(RespType::BulkString(BulkString(Some(value.id.to_string()))));
+        let mut values_array = Vec::new();
+        for pair in value.values.iter() {
+            values_array.push(RespType::BulkString(BulkString(Some(pair.0.to_string()))));
+            values_array.push(RespType::BulkString(BulkString(Some(pair.1.to_string()))));
+        }
+        result.push(RespType::Array(Array(Some(values_array))));
+        RespType::Array(Array(Some(result)))
+    }
 }
