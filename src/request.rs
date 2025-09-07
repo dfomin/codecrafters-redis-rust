@@ -21,7 +21,7 @@ pub enum Request<'a> {
     Type(&'a str),
     Xadd(&'a str, StreamIdState, Vec<(&'a str, &'a str)>),
     Xrange(&'a str, Option<StreamId>, Option<StreamId>),
-    Xread(&'a str, StreamId),
+    Xread(Vec<(&'a str, StreamId)>),
 }
 
 impl<'a> Request<'a> {
@@ -110,17 +110,24 @@ impl<'a> Request<'a> {
                         }
                     };
                     return Ok(Request::Xrange(array[1], start, end));
-                } else if array.len() == 4
+                } else if array.len() >= 4
+                    && array.len() % 2 == 0
                     && array[0].to_lowercase() == "xread"
-                    && array[1] == "streams"
+                    && array[1].to_lowercase() == "streams"
                 {
-                    if let Some(StreamIdState::Complete(stream_id)) = StreamIdState::parse(array[3])
-                    {
-                        return Ok(Request::Xread(array[2], stream_id));
-                    } else {
-                        let payload = std::str::from_utf8(&data)?;
-                        return Err(Error::msg(format!("Unexpected input '{}'", payload)));
+                    let shift = (array.len() - 2) / 2;
+                    let mut pairs = Vec::new();
+                    for i in 0..shift {
+                        if let Some(StreamIdState::Complete(stream_id)) =
+                            StreamIdState::parse(array[2 + i + shift])
+                        {
+                            pairs.push((array[2 + i], stream_id));
+                        } else {
+                            let payload = std::str::from_utf8(&data)?;
+                            return Err(Error::msg(format!("Unexpected input '{}'", payload)));
+                        }
                     }
+                    return Ok(Request::Xread(pairs));
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));
