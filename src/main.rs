@@ -341,6 +341,33 @@ async fn process_request<'a>(
                 Response::Xrange(Array(Some(Vec::new())))
             }
         }
+        Request::Xread(key, start) => {
+            let unlocked_stream_store = stream_store.lock().unwrap();
+            let mut result: Vec<RespType> = Vec::new();
+            result.push(RespType::BulkString(BulkString(Some(key.to_string()))));
+            if let Some(stream) = unlocked_stream_store.get(key) {
+                let mut stream_result = Vec::new();
+                for i in 0..stream.len() {
+                    if stream[i].id > start {
+                        let mut elements = Vec::new();
+                        elements.push(RespType::BulkString(BulkString(Some(
+                            stream[i].id.to_string(),
+                        ))));
+                        let mut values = Vec::new();
+                        for value in &stream[i].values {
+                            values
+                                .push(RespType::BulkString(BulkString(Some(value.0.to_string()))));
+                            values
+                                .push(RespType::BulkString(BulkString(Some(value.1.to_string()))));
+                        }
+                        elements.push(RespType::Array(Array(Some(values))));
+                        stream_result.push(RespType::Array(Array(Some(elements))));
+                    }
+                }
+                result.push(RespType::Array(Array(Some(stream_result))));
+            }
+            Response::Xread(Array(Some(vec![RespType::Array(Array(Some(result)))])))
+        }
     }
 }
 

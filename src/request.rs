@@ -21,6 +21,7 @@ pub enum Request<'a> {
     Type(&'a str),
     Xadd(&'a str, StreamIdState, Vec<(&'a str, &'a str)>),
     Xrange(&'a str, Option<StreamId>, Option<StreamId>),
+    Xread(&'a str, StreamId),
 }
 
 impl<'a> Request<'a> {
@@ -30,7 +31,6 @@ impl<'a> Request<'a> {
             if data[index] == b'*' {
                 let (array, new_index) = parse_array(data, index + 1)?;
                 index = new_index;
-                println!("{:?}", array);
                 if array.len() == 1 && array[0].to_lowercase() == "ping" && index == data.len() {
                     return Ok(Request::Ping);
                 } else if array.len() == 2
@@ -110,6 +110,17 @@ impl<'a> Request<'a> {
                         }
                     };
                     return Ok(Request::Xrange(array[1], start, end));
+                } else if array.len() == 4
+                    && array[0].to_lowercase() == "xread"
+                    && array[1] == "streams"
+                {
+                    if let Some(StreamIdState::Complete(stream_id)) = StreamIdState::parse(array[3])
+                    {
+                        return Ok(Request::Xread(array[2], stream_id));
+                    } else {
+                        let payload = std::str::from_utf8(&data)?;
+                        return Err(Error::msg(format!("Unexpected input '{}'", payload)));
+                    }
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));
