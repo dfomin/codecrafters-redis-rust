@@ -23,12 +23,17 @@ use response::Response;
 
 use crate::{
     redis_types::RedisType,
-    resp_types::{Array, BulkString, Integer, RespType, SimpleError, SimpleString},
+    resp_types::{Array, BulkString, Integer, RespType, SimpleString},
     stream::{StreamEntry, StreamId, StreamIdState},
 };
 
 struct Client {
     tx: Sender<String>,
+}
+
+struct StreamWaiter {
+    tx: Sender<Vec<(String, StreamId)>>,
+    streams: Vec<(String, StreamId)>,
 }
 
 fn check_blocking_customers(
@@ -48,12 +53,71 @@ fn check_blocking_customers(
     false
 }
 
+fn check_stream_waiters(
+    key: &str,
+    stream_id: StreamId,
+    stream_waiters: Arc<Mutex<Vec<StreamWaiter>>>,
+) {
+    let mut new_waiters = Vec::new();
+    let mut unlocked_waiters = stream_waiters.lock().unwrap();
+    for waiter in unlocked_waiters.drain(..) {
+        let mut found = false;
+        for pair in waiter.streams.iter() {
+            if pair.0 == key && pair.1 < stream_id {
+                found = true;
+                break;
+            }
+        }
+        if found {
+            waiter.tx.send(waiter.streams.clone()).unwrap();
+        } else {
+            new_waiters.push(waiter);
+        }
+    }
+    *unlocked_waiters = new_waiters;
+}
+
+fn xread<'a>(
+    pairs: &Vec<(String, StreamId)>,
+    stream_store: Arc<Mutex<HashMap<String, Vec<StreamEntry>>>>,
+) -> (Vec<RespType<'a>>, bool) {
+    let unlocked_stream_store = stream_store.lock().unwrap();
+    let mut result: Vec<RespType> = Vec::new();
+    let mut non_empty = false;
+    for pair in pairs {
+        let key = &pair.0;
+        let start = pair.1;
+        let mut stream_result = Vec::new();
+        stream_result.push(RespType::bulk(key.to_string()));
+        if let Some(stream) = unlocked_stream_store.get(key) {
+            for i in 0..stream.len() {
+                if stream[i].id > start {
+                    let mut elements = Vec::new();
+                    elements.push(RespType::bulk(stream[i].id.to_string()));
+                    let mut values = Vec::new();
+                    for value in &stream[i].values {
+                        values.push(RespType::bulk(value.0.to_string()));
+                        values.push(RespType::bulk(value.1.to_string()));
+                    }
+                    elements.push(RespType::array(values));
+                    let elements_array = RespType::array(elements);
+                    stream_result.push(RespType::array(vec![elements_array]));
+                    non_empty = true;
+                }
+            }
+        }
+        result.push(RespType::array(stream_result));
+    }
+    (result, non_empty)
+}
+
 async fn process_request<'a>(
     request: Request<'a>,
     store: Arc<Mutex<HashMap<String, RedisType>>>,
     expire_store: Arc<Mutex<HashMap<String, SystemTime>>>,
     blpop_queue: Arc<Mutex<HashMap<String, VecDeque<Client>>>>,
     stream_store: Arc<Mutex<HashMap<String, Vec<StreamEntry>>>>,
+    stream_waiters: Arc<Mutex<Vec<StreamWaiter>>>,
 ) -> Response<'a> {
     match request {
         Request::Ping => Response::Pong,
@@ -150,7 +214,7 @@ async fn process_request<'a>(
                     } else {
                         Response::Lrange(Array(Some(
                             list.range(start..=end)
-                                .map(|x| RespType::BulkString(BulkString(Some(x.clone()))))
+                                .map(|x| RespType::bulk(x.clone()))
                                 .collect(),
                         )))
                     }
@@ -174,18 +238,18 @@ async fn process_request<'a>(
                     let mut result = Vec::new();
                     for _ in 0..count {
                         if let Some(value) = list.pop_front() {
-                            result.push(RespType::BulkString(BulkString(Some(value.to_string()))));
+                            result.push(RespType::bulk(value.to_string()));
                         } else {
                             break;
                         }
                     }
-                    Response::Lpop(RespType::Array(Array(Some(result))))
+                    Response::Lpop(RespType::array(result))
                 } else {
                     let result = list.pop_front();
                     Response::Lpop(RespType::BulkString(BulkString(result)))
                 }
             } else {
-                Response::Lpop(RespType::BulkString(BulkString(None)))
+                Response::Lpop(RespType::bulk_none())
             }
         }
         Request::Blpop(key, timeout) => {
@@ -193,10 +257,10 @@ async fn process_request<'a>(
                 let mut unlocked_store = store.lock().unwrap();
                 if let Some(RedisType::List(list)) = unlocked_store.get_mut(key) {
                     if let Some(element) = list.pop_front() {
-                        return Response::Blpop(RespType::Array(Array(Some(vec![
-                            RespType::BulkString(BulkString(Some(key.to_string()))),
-                            RespType::BulkString(BulkString(Some(element))),
-                        ]))));
+                        return Response::Blpop(RespType::array(vec![
+                            RespType::bulk(key.to_string()),
+                            RespType::bulk(element),
+                        ]));
                     }
                 }
             }
@@ -211,19 +275,18 @@ async fn process_request<'a>(
             if let Some(timeout) = timeout {
                 match time::timeout(Duration::from_millis((timeout * 1000.0) as u64), rx).await {
                     Ok(Ok(element)) => {
-                        let bulk_key = RespType::BulkString(BulkString(Some(key.to_string())));
-                        let bulk_value = RespType::BulkString(BulkString(Some(element)));
-                        let array = Array(Some(vec![bulk_key, bulk_value]));
-                        Response::Blpop(RespType::Array(array))
+                        let bulk_key = RespType::bulk(key.to_string());
+                        let bulk_value = RespType::bulk(element);
+                        Response::Blpop(RespType::array(vec![bulk_key, bulk_value]))
                     }
                     _ => Response::Blpop(RespType::Array(Array(None))),
                 }
             } else {
                 let element = rx.await.unwrap();
-                Response::Blpop(RespType::Array(Array(Some(vec![
-                    RespType::BulkString(BulkString(Some(key.to_string()))),
-                    RespType::BulkString(BulkString(Some(element))),
-                ]))))
+                Response::Blpop(RespType::array(vec![
+                    RespType::bulk(key.to_string()),
+                    RespType::bulk(element),
+                ]))
             }
         }
         Request::Type(key) => {
@@ -244,13 +307,13 @@ async fn process_request<'a>(
             let id = match (id_state, stream.last()) {
                 (StreamIdState::Complete(id), _) if id == default_stream_id => {
                     let message = "ERR The ID specified in XADD must be greater than 0-0";
-                    return Response::Xadd(RespType::SimpleError(SimpleError(message)));
+                    return Response::Xadd(RespType::error(message));
                 }
                 (StreamIdState::Complete(id), None) => id,
                 (StreamIdState::Complete(id), Some(last)) => {
                     if last.id >= id {
                         let message = "ERR The ID specified in XADD is equal or smaller than the target stream top item";
-                        return Response::Xadd(RespType::SimpleError(SimpleError(message)));
+                        return Response::Xadd(RespType::error(message));
                     }
                     id
                 }
@@ -261,7 +324,7 @@ async fn process_request<'a>(
                 (StreamIdState::OnlySequence(milliseconds_time), Some(last)) => {
                     if last.id.milliseconds_time > milliseconds_time {
                         let message = "ERR The ID specified in XADD is equal or smaller than the target stream top item";
-                        return Response::Xadd(RespType::SimpleError(SimpleError(message)));
+                        return Response::Xadd(RespType::error(message));
                     } else if last.id.milliseconds_time == milliseconds_time {
                         StreamId {
                             milliseconds_time,
@@ -304,7 +367,8 @@ async fn process_request<'a>(
                     .map(|pair| (pair.0.to_string(), pair.1.to_string()))
                     .collect(),
             });
-            Response::Xadd(RespType::BulkString(BulkString(Some(id.to_string()))))
+            check_stream_waiters(key, id, stream_waiters);
+            Response::Xadd(RespType::bulk(id.to_string()))
         }
         Request::Xrange(key, start, end) => {
             let unlocked_stream_store = stream_store.lock().unwrap();
@@ -341,39 +405,29 @@ async fn process_request<'a>(
                 Response::Xrange(Array(Some(Vec::new())))
             }
         }
-        Request::Xread(pairs) => {
-            let unlocked_stream_store = stream_store.lock().unwrap();
-            let mut result: Vec<RespType> = Vec::new();
-            for pair in pairs {
-                let key = pair.0;
-                let start = pair.1;
-                let mut stream_result = Vec::new();
-                stream_result.push(RespType::BulkString(BulkString(Some(key.to_string()))));
-                if let Some(stream) = unlocked_stream_store.get(key) {
-                    for i in 0..stream.len() {
-                        if stream[i].id > start {
-                            let mut elements = Vec::new();
-                            elements.push(RespType::BulkString(BulkString(Some(
-                                stream[i].id.to_string(),
-                            ))));
-                            let mut values = Vec::new();
-                            for value in &stream[i].values {
-                                values.push(RespType::BulkString(BulkString(Some(
-                                    value.0.to_string(),
-                                ))));
-                                values.push(RespType::BulkString(BulkString(Some(
-                                    value.1.to_string(),
-                                ))));
-                            }
-                            elements.push(RespType::Array(Array(Some(values))));
-                            let elements_array = RespType::Array(Array(Some(elements)));
-                            stream_result.push(RespType::Array(Array(Some(vec![elements_array]))));
-                        }
-                    }
-                }
-                result.push(RespType::Array(Array(Some(stream_result))));
+        Request::Xread(pairs, timeout) => {
+            let (result, non_empty) = xread(&pairs, Arc::clone(&stream_store));
+            if non_empty {
+                return Response::Xread(Array(Some(result)));
             }
-            Response::Xread(Array(Some(result)))
+            let Some(timeout) = timeout else {
+                return Response::Xread(Array(Some(Vec::new())));
+            };
+            let (tx, rx) = oneshot::channel();
+            {
+                let mut unlocked_waiters = stream_waiters.lock().unwrap();
+                unlocked_waiters.push(StreamWaiter {
+                    tx: tx,
+                    streams: pairs.clone(),
+                });
+            }
+            match time::timeout(Duration::from_millis(timeout), rx).await {
+                Ok(Ok(pairs)) => {
+                    let (result, _) = xread(&pairs, stream_store);
+                    Response::Xread(Array(Some(result)))
+                }
+                _ => Response::Xread(Array(None)),
+            }
         }
     }
 }
@@ -384,6 +438,7 @@ async fn handle_connection(
     expire_store: Arc<Mutex<HashMap<String, SystemTime>>>,
     blpop_queue: Arc<Mutex<HashMap<String, VecDeque<Client>>>>,
     stream_store: Arc<Mutex<HashMap<String, Vec<StreamEntry>>>>,
+    stream_waiters: Arc<Mutex<Vec<StreamWaiter>>>,
 ) -> Result<()> {
     loop {
         let mut buffer = [0u8; 1024];
@@ -398,6 +453,7 @@ async fn handle_connection(
             Arc::clone(&expire_store),
             Arc::clone(&blpop_queue),
             Arc::clone(&stream_store),
+            Arc::clone(&stream_waiters),
         );
         response.await.write_to(&mut socket).await?;
     }
@@ -411,6 +467,7 @@ async fn main() -> Result<()> {
     let expire_store = Arc::new(Mutex::new(HashMap::new()));
     let blpop_queue = Arc::new(Mutex::new(HashMap::new()));
     let stream_store = Arc::new(Mutex::new(HashMap::new()));
+    let stream_waiters = Arc::new(Mutex::new(Vec::new()));
 
     loop {
         let (socket, _) = listener.accept().await?;
@@ -418,10 +475,18 @@ async fn main() -> Result<()> {
         let expire_store = Arc::clone(&expire_store);
         let blpop_queue = Arc::clone(&blpop_queue);
         let stream_store = Arc::clone(&stream_store);
+        let stream_waiters = Arc::clone(&stream_waiters);
         tokio::spawn(async move {
-            handle_connection(socket, store, expire_store, blpop_queue, stream_store)
-                .await
-                .expect("Connection is handled correctly");
+            handle_connection(
+                socket,
+                store,
+                expire_store,
+                blpop_queue,
+                stream_store,
+                stream_waiters,
+            )
+            .await
+            .expect("Connection is handled correctly");
         });
     }
 }

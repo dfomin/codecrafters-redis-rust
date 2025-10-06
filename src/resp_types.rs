@@ -16,6 +16,26 @@ pub enum RespType<'a> {
 }
 
 impl<'a> RespType<'a> {
+    pub fn simple(s: &'a str) -> RespType<'a> {
+        Self::SimpleString(SimpleString(s))
+    }
+
+    pub fn error(s: &'a str) -> RespType<'a> {
+        Self::SimpleError(SimpleError(s))
+    }
+
+    pub fn bulk<T: Into<String>>(s: T) -> RespType<'a> {
+        Self::BulkString(BulkString(Some(s.into())))
+    }
+
+    pub fn bulk_none() -> RespType<'a> {
+        Self::BulkString(BulkString(None))
+    }
+
+    pub fn array(v: Vec<RespType<'a>>) -> RespType<'a> {
+        Self::Array(Array(Some(v)))
+    }
+
     pub fn write_bytes(&self, buf: &mut BytesMut) {
         match self {
             Self::Integer(value) => buf.extend_from_slice(format!(":{}\r\n", value.0).as_bytes()),

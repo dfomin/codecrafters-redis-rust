@@ -38,6 +38,7 @@ impl fmt::Display for StreamId {
     }
 }
 
+#[derive(Debug)]
 pub struct StreamEntry {
     pub id: StreamId,
     pub values: Vec<(String, String)>,

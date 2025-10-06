@@ -25,9 +25,9 @@ impl<'a> Response<'a> {
     pub async fn write_to(self, socket: &mut TcpStream) -> Result<()> {
         let mut buf = BytesMut::new();
         match self {
-            Self::Pong => RespType::SimpleString(SimpleString("PONG")).write_bytes(&mut buf),
+            Self::Pong => RespType::simple("PONG").write_bytes(&mut buf),
             Self::Echo(echo) => RespType::BulkString(echo).write_bytes(&mut buf),
-            Self::Set => RespType::SimpleString(SimpleString("OK")).write_bytes(&mut buf),
+            Self::Set => RespType::simple("OK").write_bytes(&mut buf),
             Self::Get(value) => RespType::BulkString(BulkString(value)).write_bytes(&mut buf),
             Self::Rpush(value) => RespType::Integer(value).write_bytes(&mut buf),
             Self::Lpush(value) => RespType::Integer(value).write_bytes(&mut buf),

@@ -21,7 +21,7 @@ pub enum Request<'a> {
     Type(&'a str),
     Xadd(&'a str, StreamIdState, Vec<(&'a str, &'a str)>),
     Xrange(&'a str, Option<StreamId>, Option<StreamId>),
-    Xread(Vec<(&'a str, StreamId)>),
+    Xread(Vec<(String, StreamId)>, Option<u64>),
 }
 
 impl<'a> Request<'a> {
@@ -71,7 +71,7 @@ impl<'a> Request<'a> {
                     let timeout = if array[2] == "0" {
                         None
                     } else {
-                        Some(array[2].parse().unwrap())
+                        Some(array[2].parse()?)
                     };
                     return Ok(Request::Blpop(array[1], timeout));
                 } else if array.len() == 2 && array[0].to_lowercase() == "type" {
@@ -121,13 +121,33 @@ impl<'a> Request<'a> {
                         if let Some(StreamIdState::Complete(stream_id)) =
                             StreamIdState::parse(array[2 + i + shift])
                         {
-                            pairs.push((array[2 + i], stream_id));
+                            pairs.push((array[2 + i].to_string(), stream_id));
                         } else {
                             let payload = std::str::from_utf8(&data)?;
                             return Err(Error::msg(format!("Unexpected input '{}'", payload)));
                         }
                     }
-                    return Ok(Request::Xread(pairs));
+                    return Ok(Request::Xread(pairs, None));
+                } else if array.len() >= 4
+                    && array.len() % 2 == 0
+                    && array[0].to_lowercase() == "xread"
+                    && array[1].to_lowercase() == "block"
+                    && array[3].to_lowercase() == "streams"
+                {
+                    let timeout = array[2].parse()?;
+                    let shift = (array.len() - 4) / 2;
+                    let mut pairs = Vec::new();
+                    for i in 0..shift {
+                        if let Some(StreamIdState::Complete(stream_id)) =
+                            StreamIdState::parse(array[4 + i + shift])
+                        {
+                            pairs.push((array[4 + i].to_string(), stream_id));
+                        } else {
+                            let payload = std::str::from_utf8(&data)?;
+                            return Err(Error::msg(format!("Unexpected input '{}'", payload)));
+                        }
+                    }
+                    return Ok(Request::Xread(pairs, Some(timeout)));
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));
