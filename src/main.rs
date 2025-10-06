@@ -421,12 +421,18 @@ async fn process_request<'a>(
                     streams: pairs.clone(),
                 });
             }
-            match time::timeout(Duration::from_millis(timeout), rx).await {
-                Ok(Ok(pairs)) => {
-                    let (result, _) = xread(&pairs, stream_store);
-                    Response::Xread(Array(Some(result)))
+            if timeout > 0 {
+                match time::timeout(Duration::from_millis(timeout), rx).await {
+                    Ok(Ok(pairs)) => {
+                        let (result, _) = xread(&pairs, stream_store);
+                        Response::Xread(Array(Some(result)))
+                    }
+                    _ => Response::Xread(Array(None)),
                 }
-                _ => Response::Xread(Array(None)),
+            } else {
+                let pairs = rx.await.unwrap();
+                let (result, _) = xread(&pairs, stream_store);
+                Response::Xread(Array(Some(result)))
             }
         }
     }
