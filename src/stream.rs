@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::resp_types::{Array, BulkString, RespType};
+use crate::resp_types::RespType;
 
 pub enum StreamIdState {
     WildCard,
@@ -47,13 +47,34 @@ pub struct StreamEntry {
 impl<'a> From<&StreamEntry> for RespType<'a> {
     fn from(value: &StreamEntry) -> Self {
         let mut result: Vec<RespType<'a>> = Vec::new();
-        result.push(RespType::BulkString(BulkString(Some(value.id.to_string()))));
+        result.push(RespType::bulk(value.id.to_string()));
         let mut values_array = Vec::new();
         for pair in value.values.iter() {
-            values_array.push(RespType::BulkString(BulkString(Some(pair.0.to_string()))));
-            values_array.push(RespType::BulkString(BulkString(Some(pair.1.to_string()))));
+            values_array.push(RespType::bulk(pair.0.to_string()));
+            values_array.push(RespType::bulk(pair.1.to_string()));
         }
-        result.push(RespType::Array(Array(Some(values_array))));
-        RespType::Array(Array(Some(result)))
+        result.push(RespType::array(values_array));
+        RespType::array(result)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum StreamIdWrapper {
+    Defined(StreamId),
+    Last,
+}
+
+impl StreamIdWrapper {
+    pub fn parse(s: &str) -> Option<Self> {
+        if s == "$" {
+            return Some(Self::Last);
+        }
+        let (first, second) = s.split_once("-")?;
+        let milliseconds_time = first.parse().ok()?;
+        let sequence_number = second.parse().ok()?;
+        Some(Self::Defined(StreamId {
+            milliseconds_time,
+            sequence_number,
+        }))
     }
 }

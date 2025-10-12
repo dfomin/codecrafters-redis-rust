@@ -24,7 +24,7 @@ use response::Response;
 use crate::{
     redis_types::RedisType,
     resp_types::{Array, BulkString, Integer, RespType, SimpleString},
-    stream::{StreamEntry, StreamId, StreamIdState},
+    stream::{StreamEntry, StreamId, StreamIdState, StreamIdWrapper},
 };
 
 struct Client {
@@ -75,6 +75,31 @@ fn check_stream_waiters(
         }
     }
     *unlocked_waiters = new_waiters;
+}
+
+fn parse_xread(
+    pairs: &Vec<(String, StreamIdWrapper)>,
+    stream_store: Arc<Mutex<HashMap<String, Vec<StreamEntry>>>>,
+) -> Vec<(String, StreamId)> {
+    let mut parsed_pairs = Vec::new();
+    let unlocked_stream_store = stream_store.lock().unwrap();
+    for pair in pairs {
+        let key = &pair.0;
+        let start = pair.1;
+        if let Some(stream) = unlocked_stream_store.get(key) {
+            let start_id = if let StreamIdWrapper::Defined(start_id) = start {
+                start_id
+            } else {
+                if let Some(last) = stream.last() {
+                    last.id
+                } else {
+                    StreamId::default()
+                }
+            };
+            parsed_pairs.push((key.clone(), start_id));
+        }
+    }
+    parsed_pairs
 }
 
 fn xread<'a>(
@@ -132,8 +157,8 @@ async fn process_request<'a>(
             Response::Set
         }
         Request::Get(key) => {
-            let mut unlocked_expire = expire_store.lock().unwrap();
             let mut unlocked_store = store.lock().unwrap();
+            let mut unlocked_expire = expire_store.lock().unwrap();
             match (unlocked_store.get(key), unlocked_expire.get(key)) {
                 (Some(RedisType::String(value)), Some(expire)) if *expire > SystemTime::now() => {
                     Response::Get(Some(value.clone()))
@@ -406,7 +431,8 @@ async fn process_request<'a>(
             }
         }
         Request::Xread(pairs, timeout) => {
-            let (result, non_empty) = xread(&pairs, Arc::clone(&stream_store));
+            let parsed_pairs = parse_xread(&pairs, Arc::clone(&stream_store));
+            let (result, non_empty) = xread(&parsed_pairs, Arc::clone(&stream_store));
             if non_empty {
                 return Response::Xread(Array(Some(result)));
             }
@@ -418,7 +444,7 @@ async fn process_request<'a>(
                 let mut unlocked_waiters = stream_waiters.lock().unwrap();
                 unlocked_waiters.push(StreamWaiter {
                     tx: tx,
-                    streams: pairs.clone(),
+                    streams: parsed_pairs.clone(),
                 });
             }
             if timeout > 0 {

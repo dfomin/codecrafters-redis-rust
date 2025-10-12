@@ -4,7 +4,7 @@ use anyhow::{anyhow, Error, Result};
 
 use crate::{
     resp_types::parse_array,
-    stream::{StreamId, StreamIdState},
+    stream::{StreamId, StreamIdState, StreamIdWrapper},
 };
 
 pub enum Request<'a> {
@@ -21,7 +21,7 @@ pub enum Request<'a> {
     Type(&'a str),
     Xadd(&'a str, StreamIdState, Vec<(&'a str, &'a str)>),
     Xrange(&'a str, Option<StreamId>, Option<StreamId>),
-    Xread(Vec<(String, StreamId)>, Option<u64>),
+    Xread(Vec<(String, StreamIdWrapper)>, Option<u64>),
 }
 
 impl<'a> Request<'a> {
@@ -118,9 +118,7 @@ impl<'a> Request<'a> {
                     let shift = (array.len() - 2) / 2;
                     let mut pairs = Vec::new();
                     for i in 0..shift {
-                        if let Some(StreamIdState::Complete(stream_id)) =
-                            StreamIdState::parse(array[2 + i + shift])
-                        {
+                        if let Some(stream_id) = StreamIdWrapper::parse(array[2 + i + shift]) {
                             pairs.push((array[2 + i].to_string(), stream_id));
                         } else {
                             let payload = std::str::from_utf8(&data)?;
@@ -138,9 +136,7 @@ impl<'a> Request<'a> {
                     let shift = (array.len() - 4) / 2;
                     let mut pairs = Vec::new();
                     for i in 0..shift {
-                        if let Some(StreamIdState::Complete(stream_id)) =
-                            StreamIdState::parse(array[4 + i + shift])
-                        {
+                        if let Some(stream_id) = StreamIdWrapper::parse(array[4 + i + shift]) {
                             pairs.push((array[4 + i].to_string(), stream_id));
                         } else {
                             let payload = std::str::from_utf8(&data)?;
