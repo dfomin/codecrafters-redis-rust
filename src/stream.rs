@@ -2,6 +2,7 @@ use std::fmt;
 
 use crate::resp_types::RespType;
 
+#[derive(Debug)]
 pub enum StreamIdState {
     WildCard,
     OnlySequence(u64),
@@ -44,9 +45,9 @@ pub struct StreamEntry {
     pub values: Vec<(String, String)>,
 }
 
-impl<'a> From<&StreamEntry> for RespType<'a> {
+impl From<&StreamEntry> for RespType {
     fn from(value: &StreamEntry) -> Self {
-        let mut result: Vec<RespType<'a>> = Vec::new();
+        let mut result: Vec<RespType> = Vec::new();
         result.push(RespType::bulk(value.id.to_string()));
         let mut values_array = Vec::new();
         for pair in value.values.iter() {

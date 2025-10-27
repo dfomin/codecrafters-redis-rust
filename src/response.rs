@@ -4,31 +4,31 @@ use tokio::{io::AsyncWriteExt, net::TcpStream};
 
 use crate::resp_types::{Array, BulkString, Integer, RespType, SimpleString};
 
-pub enum Response<'a> {
+pub enum Response {
     Pong,
     Echo(BulkString),
     Set,
-    Get(Option<String>),
+    Get(BulkString),
     Rpush(Integer),
     Lpush(Integer),
-    Lrange(Array<'a>),
+    Lrange(Array),
     Llen(Integer),
-    Lpop(RespType<'a>),
-    Blpop(RespType<'a>),
-    Type(SimpleString<'a>),
-    Xadd(RespType<'a>),
-    Xrange(Array<'a>),
-    Xread(Array<'a>),
+    Lpop(RespType),
+    Blpop(RespType),
+    Type(SimpleString),
+    Xadd(RespType),
+    Xrange(Array),
+    Xread(Array),
 }
 
-impl<'a> Response<'a> {
+impl Response {
     pub async fn write_to(self, socket: &mut TcpStream) -> Result<()> {
         let mut buf = BytesMut::new();
         match self {
-            Self::Pong => RespType::simple("PONG").write_bytes(&mut buf),
+            Self::Pong => RespType::simple("PONG".to_string()).write_bytes(&mut buf),
             Self::Echo(echo) => RespType::BulkString(echo).write_bytes(&mut buf),
-            Self::Set => RespType::simple("OK").write_bytes(&mut buf),
-            Self::Get(value) => RespType::BulkString(BulkString(value)).write_bytes(&mut buf),
+            Self::Set => RespType::simple("OK".to_string()).write_bytes(&mut buf),
+            Self::Get(value) => RespType::BulkString(value).write_bytes(&mut buf),
             Self::Rpush(value) => RespType::Integer(value).write_bytes(&mut buf),
             Self::Lpush(value) => RespType::Integer(value).write_bytes(&mut buf),
             Self::Lrange(values) => RespType::Array(values).write_bytes(&mut buf),

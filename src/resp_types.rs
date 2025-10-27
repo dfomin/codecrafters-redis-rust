@@ -2,37 +2,37 @@ use anyhow::{Error, Result};
 use bytes::BytesMut;
 
 pub struct Integer(pub i64);
-pub struct SimpleString<'a>(pub &'a str);
-pub struct SimpleError<'a>(pub &'a str);
+pub struct SimpleString(pub String);
+pub struct SimpleError(pub String);
 pub struct BulkString(pub Option<String>);
-pub struct Array<'a>(pub Option<Vec<RespType<'a>>>);
+pub struct Array(pub Option<Vec<RespType>>);
 
-pub enum RespType<'a> {
+pub enum RespType {
     Integer(Integer),
-    SimpleString(SimpleString<'a>),
-    SimpleError(SimpleError<'a>),
+    SimpleString(SimpleString),
+    SimpleError(SimpleError),
     BulkString(BulkString),
-    Array(Array<'a>),
+    Array(Array),
 }
 
-impl<'a> RespType<'a> {
-    pub fn simple(s: &'a str) -> RespType<'a> {
+impl RespType {
+    pub fn simple(s: String) -> RespType {
         Self::SimpleString(SimpleString(s))
     }
 
-    pub fn error(s: &'a str) -> RespType<'a> {
+    pub fn error(s: String) -> RespType {
         Self::SimpleError(SimpleError(s))
     }
 
-    pub fn bulk<T: Into<String>>(s: T) -> RespType<'a> {
+    pub fn bulk<T: Into<String>>(s: T) -> RespType {
         Self::BulkString(BulkString(Some(s.into())))
     }
 
-    pub fn bulk_none() -> RespType<'a> {
+    pub fn bulk_none() -> RespType {
         Self::BulkString(BulkString(None))
     }
 
-    pub fn array(v: Vec<RespType<'a>>) -> RespType<'a> {
+    pub fn array(v: Vec<RespType>) -> RespType {
         Self::Array(Array(Some(v)))
     }
 
@@ -64,12 +64,12 @@ impl<'a> RespType<'a> {
     }
 }
 
-fn parse_simple_string<'a>(data: &'a [u8], mut index: usize) -> Result<(&'a str, usize)> {
+fn parse_simple_string<'a>(data: &[u8], mut index: usize) -> Result<(String, usize)> {
     let start = index;
     while index < data.len() {
         if data[index] == b'\r' && index + 1 < data.len() && data[index + 1] == b'\n' {
             let simple_string = std::str::from_utf8(&data[start..index])?;
-            return Ok((simple_string, index + 2));
+            return Ok((simple_string.to_string(), index + 2));
         }
 
         index += 1;
@@ -77,7 +77,7 @@ fn parse_simple_string<'a>(data: &'a [u8], mut index: usize) -> Result<(&'a str,
     Err(Error::msg("Incorrect simple string"))
 }
 
-fn parse_bulk_string<'a>(data: &'a [u8], index: usize) -> Result<(&'a str, usize)> {
+fn parse_bulk_string(data: &[u8], index: usize) -> Result<(String, usize)> {
     let (count, index) = parse_integer(data, index)?;
     if count < 0 {
         return Err(Error::msg(format!("Unexpected string size '{}'", count)));
@@ -92,10 +92,10 @@ fn parse_bulk_string<'a>(data: &'a [u8], index: usize) -> Result<(&'a str, usize
         return Err(Error::msg("Bulk string should end with \\r\\n"));
     }
     let bulk_string = std::str::from_utf8(&data[index..index + count])?;
-    Ok((bulk_string, index + count + 2))
+    Ok((bulk_string.to_string(), index + count + 2))
 }
 
-fn parse_integer<'a>(data: &'a [u8], mut index: usize) -> Result<(i64, usize)> {
+fn parse_integer(data: &[u8], mut index: usize) -> Result<(i64, usize)> {
     let mut result = 0;
     let is_negative = data[index] == b'-';
     if data[index] == b'-' || data[index] == b'+' {
@@ -126,13 +126,13 @@ fn parse_integer<'a>(data: &'a [u8], mut index: usize) -> Result<(i64, usize)> {
     Err(Error::msg("Incorrect integer"))
 }
 
-pub fn parse_array<'a>(data: &'a [u8], index: usize) -> Result<(Vec<&'a str>, usize)> {
+pub fn parse_array(data: &[u8], index: usize) -> Result<(Vec<String>, usize)> {
     let (count, mut index) = parse_integer(data, index)?;
     if count < 0 {
         return Err(Error::msg(format!("Unexpected string size '{}'", count)));
     }
     let count = count as usize;
-    let mut array: Vec<&'a str> = vec![];
+    let mut array: Vec<String> = vec![];
     for _ in 0..count {
         let (bulk_string, new_index) = parse_bulk_string(data, index + 1)?;
         index = new_index;
