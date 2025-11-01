@@ -1,6 +1,22 @@
-use std::fmt;
+use std::{
+    collections::{HashMap, VecDeque},
+    fmt,
+    time::{Duration, SystemTime},
+};
 
-use crate::resp_types::RespType;
+use tokio::{
+    sync::{
+        mpsc,
+        oneshot::{self, Sender},
+    },
+    time,
+};
+
+use crate::{
+    request::Request,
+    resp_types::{Array, RespType},
+    response::Response,
+};
 
 #[derive(Debug)]
 pub enum StreamIdState {
@@ -77,5 +93,281 @@ impl StreamIdWrapper {
             milliseconds_time,
             sequence_number,
         }))
+    }
+}
+
+struct StreamWaiter {
+    tx: Sender<Vec<RespType>>,
+    streams: Vec<(String, StreamId)>,
+}
+
+pub struct Stream {
+    streams: HashMap<String, Vec<StreamEntry>>,
+    stream_queue: VecDeque<StreamWaiter>,
+    pub tx: mpsc::Sender<(Request, oneshot::Sender<Response>)>,
+    rx: mpsc::Receiver<(Request, oneshot::Sender<Response>)>,
+}
+
+impl Stream {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel(128);
+        Self {
+            streams: HashMap::new(),
+            stream_queue: VecDeque::new(),
+            tx,
+            rx,
+        }
+    }
+
+    pub async fn process(&mut self) {
+        while let Some((request, sender)) = self.rx.recv().await {
+            match self.process_request(request, sender).await {
+                Ok(true) => self.check_stream_waiters(),
+                Err(_) => panic!("Unexpected error"),
+                _ => (),
+            }
+        }
+    }
+
+    async fn process_request(
+        &mut self,
+        request: Request,
+        sender: Sender<Response>,
+    ) -> Result<bool, Response> {
+        match request {
+            Request::Xadd(key, id_state, values) => match self.xadd(&key, id_state, &values) {
+                Ok(id) => {
+                    sender.send(Response::Xadd(RespType::bulk(id.to_string())))?;
+                    Ok(true)
+                }
+                Err(message) => {
+                    sender.send(Response::Xadd(RespType::error(message)))?;
+                    Ok(false)
+                }
+            },
+            Request::Xrange(key, start, end) => {
+                let values = self.xrange(&key, start, end);
+                sender.send(Response::Xrange(Array(Some(
+                    values.into_iter().map(Into::into).collect(),
+                ))))?;
+                Ok(false)
+            }
+            Request::Xread(pairs, timeout) => {
+                let parsed_pairs = self.parse_xread(&pairs);
+                if let Some(timeout) = timeout {
+                    let (queue_tx, queue_rx) = oneshot::channel();
+
+                    self.stream_queue.push_back(StreamWaiter {
+                        tx: queue_tx,
+                        streams: parsed_pairs.clone(),
+                    });
+
+                    tokio::spawn(async move {
+                        if timeout > 0 {
+                            match time::timeout(Duration::from_millis(timeout), queue_rx).await {
+                                Ok(Ok(result)) => {
+                                    _ = sender.send(Response::Xread(Array(Some(result))));
+                                }
+                                _ => {
+                                    _ = sender.send(Response::Xread(Array(None)));
+                                }
+                            }
+                        } else {
+                            let result = queue_rx.await.unwrap();
+                            _ = sender.send(Response::Xread(Array(Some(result))));
+                        }
+                    });
+                } else {
+                    let array = self.xread(parsed_pairs);
+                    _ = sender.send(Response::Xread(Array(Some(array))));
+                }
+                Ok(false)
+            }
+            _ => panic!("Unexpected request for streams {:?}", request),
+        }
+    }
+
+    fn check_stream_waiters(&mut self) {
+        let mut new_waiters = VecDeque::new();
+
+        while let Some(waiter) = self.stream_queue.pop_front() {
+            let (result, non_empty) = self.read(&waiter.streams);
+            if non_empty {
+                _ = waiter.tx.send(result);
+            } else {
+                new_waiters.push_back(waiter);
+            }
+        }
+        self.stream_queue = new_waiters;
+    }
+
+    fn stream_id(id_state: StreamIdState, last: Option<&StreamEntry>) -> Result<StreamId, String> {
+        let default_stream_id = StreamId::default();
+        match (id_state, last) {
+            (StreamIdState::Complete(id), _) if id == default_stream_id => {
+                let message = "ERR The ID specified in XADD must be greater than 0-0";
+                Err(message.to_string())
+            }
+            (StreamIdState::Complete(id), None) => Ok(id),
+            (StreamIdState::Complete(id), Some(last)) => {
+                if last.id >= id {
+                    let message = "ERR The ID specified in XADD is equal or smaller than the target stream top item";
+                    Err(message.to_string())
+                } else {
+                    Ok(id)
+                }
+            }
+            (StreamIdState::OnlySequence(milliseconds_time), None) => Ok(StreamId {
+                milliseconds_time,
+                sequence_number: if milliseconds_time == 0 { 1 } else { 0 },
+            }),
+            (StreamIdState::OnlySequence(milliseconds_time), Some(last)) => {
+                if last.id.milliseconds_time > milliseconds_time {
+                    let message = "ERR The ID specified in XADD is equal or smaller than the target stream top item";
+                    Err(message.to_string())
+                } else if last.id.milliseconds_time == milliseconds_time {
+                    Ok(StreamId {
+                        milliseconds_time,
+                        sequence_number: last.id.sequence_number + 1,
+                    })
+                } else {
+                    Ok(StreamId {
+                        milliseconds_time,
+                        sequence_number: 0,
+                    })
+                }
+            }
+            (StreamIdState::WildCard, None) => Ok(StreamId {
+                milliseconds_time: SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis() as u64,
+                sequence_number: 0,
+            }),
+            (StreamIdState::WildCard, Some(last)) => {
+                let current_time = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis() as u64;
+                let milliseconds_time = current_time.max(last.id.milliseconds_time);
+                Ok(StreamId {
+                    milliseconds_time: milliseconds_time,
+                    sequence_number: if last.id.milliseconds_time == milliseconds_time {
+                        last.id.sequence_number + 1
+                    } else {
+                        0
+                    },
+                })
+            }
+        }
+    }
+
+    fn xadd(
+        &mut self,
+        key: &str,
+        id_state: StreamIdState,
+        values: &[(String, String)],
+    ) -> Result<StreamId, String> {
+        let stream = self.streams.entry(key.to_string()).or_default();
+        let id = Stream::stream_id(id_state, stream.last())?;
+        stream.push(StreamEntry {
+            id,
+            values: values
+                .into_iter()
+                .map(|pair| (pair.0.to_string(), pair.1.to_string()))
+                .collect(),
+        });
+        Ok(id)
+    }
+
+    fn xrange(
+        &mut self,
+        key: &str,
+        start: Option<StreamId>,
+        end: Option<StreamId>,
+    ) -> &[StreamEntry] {
+        if let Some(stream) = self.streams.get(key) {
+            let mut start_index: Option<usize> = None;
+            let mut end_index: Option<usize> = None;
+            for i in 0..stream.len() {
+                if start_index.is_none() && stream[i].id >= start.unwrap_or_default() {
+                    start_index = Some(i);
+                }
+                if let Some(end) = end {
+                    if stream[i].id > end {
+                        end_index = Some(i);
+                        break;
+                    }
+                }
+            }
+            match (start_index, end_index) {
+                (None, None) => &[],
+                (Some(start_index), None) => &stream[start_index..],
+                (None, Some(end_index)) => &stream[..end_index],
+                (Some(start_index), Some(end_index)) => &stream[start_index..end_index],
+            }
+        } else {
+            &[]
+        }
+    }
+
+    fn parse_xread(&self, pairs: &Vec<(String, StreamIdWrapper)>) -> Vec<(String, StreamId)> {
+        let mut parsed_pairs = Vec::new();
+        for pair in pairs {
+            let key = &pair.0;
+            let start = pair.1;
+            if let Some(stream) = self.streams.get(key) {
+                let start_id = if let StreamIdWrapper::Defined(start_id) = start {
+                    start_id
+                } else {
+                    if let Some(last) = stream.last() {
+                        last.id
+                    } else {
+                        StreamId::default()
+                    }
+                };
+                parsed_pairs.push((key.clone(), start_id));
+            }
+        }
+        parsed_pairs
+    }
+
+    fn read(&self, pairs: &Vec<(String, StreamId)>) -> (Vec<RespType>, bool) {
+        let mut result: Vec<RespType> = Vec::new();
+        let mut non_empty = false;
+        for pair in pairs {
+            let key = &pair.0;
+            let start = pair.1;
+            let mut stream_result = Vec::new();
+            stream_result.push(RespType::bulk(key.to_string()));
+            if let Some(stream) = self.streams.get(key) {
+                for i in 0..stream.len() {
+                    if stream[i].id > start {
+                        let mut elements = Vec::new();
+                        elements.push(RespType::bulk(stream[i].id.to_string()));
+                        let mut values = Vec::new();
+                        for value in &stream[i].values {
+                            values.push(RespType::bulk(value.0.to_string()));
+                            values.push(RespType::bulk(value.1.to_string()));
+                        }
+                        elements.push(RespType::array(values));
+                        let elements_array = RespType::array(elements);
+                        stream_result.push(RespType::array(vec![elements_array]));
+                        non_empty = true;
+                    }
+                }
+            }
+            result.push(RespType::array(stream_result));
+        }
+        (result, non_empty)
+    }
+
+    fn xread(&self, pairs: Vec<(String, StreamId)>) -> Vec<RespType> {
+        let (result, non_empty) = self.read(&pairs);
+        if non_empty {
+            return result;
+        } else {
+            Vec::new()
+        }
     }
 }

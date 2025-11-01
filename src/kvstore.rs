@@ -4,7 +4,10 @@ use std::{
 };
 
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{
+        mpsc,
+        oneshot::{self, Sender},
+    },
     time,
 };
 
@@ -40,100 +43,109 @@ impl KVStore {
 
     pub async fn process(&mut self) {
         while let Some((request, sender)) = self.rx.recv().await {
-            let mut new_queue_key: Option<String> = None;
-            match request {
-                Request::Set(key, value, expire) => {
-                    self.set(&key, &value, expire);
-                    sender.send(Response::Set);
-                }
-                Request::Get(key) => {
-                    let value = self.get(&key);
-                    sender.send(Response::Get(BulkString(value)));
-                }
-                Request::Rpush(key, values) => {
-                    let value = self.rpush(&key, &values);
-                    sender.send(Response::Rpush(Integer(value)));
-                    new_queue_key = Some(key.clone());
-                }
-                Request::Lpush(key, values) => {
-                    let value = self.lpush(&key, &values);
-                    sender.send(Response::Rpush(Integer(value)));
-                    new_queue_key = Some(key.clone());
-                }
-                Request::Lrange(key, start, end) => {
-                    let values = self.lrange(&key, start, end);
-                    sender.send(Response::Lrange(Array(Some(
-                        values.into_iter().map(|x| RespType::bulk(x)).collect(),
-                    ))));
-                }
-                Request::Llen(key) => {
-                    let value = self.llen(&key);
-                    sender.send(Response::Llen(Integer(value)));
-                }
-                Request::Lpop(key, count) => {
-                    if let Some(count) = count {
-                        let array = self.lpop_many(&key, count);
-                        let response = Response::Lpop(RespType::array(
-                            array.into_iter().map(|str| RespType::bulk(str)).collect(),
-                        ));
-                        sender.send(response);
-                    } else {
-                        let value = self.lpop(&key);
-                        sender.send(Response::Lpop(RespType::BulkString(BulkString(value))));
-                    }
-                }
-                Request::Blpop(key, timeout) => {
-                    if let Some(value) = self.lpop(&key) {
-                        sender.send(Response::Blpop(RespType::bulk(value)));
-                    } else {
-                        let (blpop_tx, blpop_rx) = oneshot::channel();
+            match self.process_request(request, sender).await {
+                Ok(Some(key)) => self.check_blocking_clients(&key),
+                Err(_) => panic!("Unexpected error"),
+                _ => (),
+            }
+        }
+    }
 
-                        self.blpop_queue
-                            .entry(key.clone())
-                            .or_default()
-                            .push_back(blpop_tx);
+    async fn process_request(
+        &mut self,
+        request: Request,
+        sender: Sender<Response>,
+    ) -> Result<Option<String>, Response> {
+        let mut new_queue_key: Option<String> = None;
+        match request {
+            Request::Set(key, value, expire) => {
+                self.set(&key, &value, expire);
+                sender.send(Response::Set)?
+            }
+            Request::Get(key) => {
+                let value = self.get(&key);
+                sender.send(Response::Get(BulkString(value)))?
+            }
+            Request::Rpush(key, values) => {
+                let value = self.rpush(&key, &values);
+                new_queue_key = Some(key.clone());
+                sender.send(Response::Rpush(Integer(value)))?
+            }
+            Request::Lpush(key, values) => {
+                let value = self.lpush(&key, &values);
+                new_queue_key = Some(key.clone());
+                sender.send(Response::Rpush(Integer(value)))?
+            }
+            Request::Lrange(key, start, end) => {
+                let values = self.lrange(&key, start, end);
+                sender.send(Response::Lrange(Array(Some(
+                    values.into_iter().map(|x| RespType::bulk(x)).collect(),
+                ))))?
+            }
+            Request::Llen(key) => {
+                let value = self.llen(&key);
+                sender.send(Response::Llen(Integer(value)))?
+            }
+            Request::Lpop(key, count) => {
+                if let Some(count) = count {
+                    let array = self.lpop_many(&key, count);
+                    let response = Response::Lpop(RespType::array(
+                        array.into_iter().map(|str| RespType::bulk(str)).collect(),
+                    ));
+                    sender.send(response)?
+                } else {
+                    let value = self.lpop(&key);
+                    sender.send(Response::Lpop(RespType::BulkString(BulkString(value))))?
+                }
+            }
+            Request::Blpop(key, timeout) => {
+                if let Some(value) = self.lpop(&key) {
+                    sender.send(Response::Blpop(RespType::bulk(value)))?
+                } else {
+                    let (blpop_tx, blpop_rx) = oneshot::channel();
 
-                        tokio::spawn(async move {
-                            if let Some(timeout) = timeout {
-                                match time::timeout(
-                                    Duration::from_millis((timeout * 1000.0) as u64),
-                                    blpop_rx,
-                                )
-                                .await
-                                {
-                                    Ok(Ok(element)) => {
-                                        let bulk_key = RespType::bulk(key);
-                                        let bulk_value = RespType::bulk(element);
-                                        sender.send(Response::Blpop(RespType::array(vec![
-                                            bulk_key, bulk_value,
-                                        ])));
-                                    }
-                                    Err(_) => {
-                                        sender.send(Response::Blpop(RespType::Array(Array(None))));
-                                    }
-                                    _ => {
-                                        sender.send(Response::Blpop(RespType::Array(Array(None))));
-                                    }
-                                }
-                            } else {
-                                if let Ok(element) = blpop_rx.await {
+                    self.blpop_queue
+                        .entry(key.clone())
+                        .or_default()
+                        .push_back(blpop_tx);
+
+                    tokio::spawn(async move {
+                        if let Some(timeout) = timeout {
+                            match time::timeout(
+                                Duration::from_millis((timeout * 1000.0) as u64),
+                                blpop_rx,
+                            )
+                            .await
+                            {
+                                Ok(Ok(element)) => {
                                     let bulk_key = RespType::bulk(key);
                                     let bulk_value = RespType::bulk(element);
-                                    sender.send(Response::Blpop(RespType::array(vec![
+                                    _ = sender.send(Response::Blpop(RespType::array(vec![
                                         bulk_key, bulk_value,
                                     ])));
                                 }
+                                Err(_) => {
+                                    _ = sender.send(Response::Blpop(RespType::Array(Array(None))));
+                                }
+                                _ => {
+                                    _ = sender.send(Response::Blpop(RespType::Array(Array(None))));
+                                }
                             }
-                        });
-                    }
+                        } else {
+                            if let Ok(element) = blpop_rx.await {
+                                let bulk_key = RespType::bulk(key);
+                                let bulk_value = RespType::bulk(element);
+                                _ = sender.send(Response::Blpop(RespType::array(vec![
+                                    bulk_key, bulk_value,
+                                ])));
+                            }
+                        }
+                    });
                 }
-                _ => panic!("Unexpected request for kvstore {:?}", request),
             }
-
-            if let Some(key) = new_queue_key {
-                self.check_blocking_clients(&key);
-            }
+            _ => panic!("Unexpected request for kvstore {:?}", request),
         }
+        Ok(new_queue_key)
     }
 
     fn check_blocking_clients(&mut self, key: &str) {
