@@ -74,7 +74,7 @@ impl KVStore {
             Request::Lpush(key, values) => {
                 let value = self.lpush(&key, &values);
                 new_queue_key = Some(key.clone());
-                sender.send(Response::Rpush(Integer(value)))?
+                sender.send(Response::Lpush(Integer(value)))?
             }
             Request::Lrange(key, start, end) => {
                 let values = self.lrange(&key, start, end);

@@ -75,6 +75,23 @@ impl From<&StreamEntry> for RespType {
     }
 }
 
+impl From<Vec<(String, Vec<StreamEntry>)>> for Array {
+    fn from(values: Vec<(String, Vec<StreamEntry>)>) -> Self {
+        let mut result: Vec<RespType> = Vec::new();
+        for value in values {
+            let mut stream: Vec<RespType> = Vec::new();
+            stream.push(RespType::bulk(value.0));
+            let mut entries: Vec<RespType> = Vec::new();
+            for entry in value.1 {
+                entries.push((&entry).into());
+            }
+            stream.push(RespType::array(entries));
+            result.push(RespType::array(stream));
+        }
+        Array(Some(result))
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum StreamIdWrapper {
     Defined(StreamId),
@@ -97,7 +114,7 @@ impl StreamIdWrapper {
 }
 
 struct StreamWaiter {
-    tx: Sender<Vec<RespType>>,
+    tx: Sender<Array>,
     streams: Vec<(String, StreamId)>,
 }
 
@@ -119,14 +136,15 @@ impl Stream {
         }
     }
 
-    pub async fn process(&mut self) {
+    pub async fn process(&mut self) -> Result<(), Array> {
         while let Some((request, sender)) = self.rx.recv().await {
             match self.process_request(request, sender).await {
-                Ok(true) => self.check_stream_waiters(),
+                Ok(true) => self.check_stream_waiters()?,
                 Err(_) => panic!("Unexpected error"),
                 _ => (),
             }
         }
+        Ok(())
     }
 
     async fn process_request(
@@ -166,20 +184,21 @@ impl Stream {
                         if timeout > 0 {
                             match time::timeout(Duration::from_millis(timeout), queue_rx).await {
                                 Ok(Ok(result)) => {
-                                    _ = sender.send(Response::Xread(Array(Some(result))));
+                                    sender.send(Response::Xread(result.into()))?;
                                 }
                                 _ => {
-                                    _ = sender.send(Response::Xread(Array(None)));
+                                    sender.send(Response::Xread(Array(None)))?;
                                 }
                             }
                         } else {
                             let result = queue_rx.await.unwrap();
-                            _ = sender.send(Response::Xread(Array(Some(result))));
+                            sender.send(Response::Xread(result.into()))?;
                         }
+                        Ok::<(), Response>(())
                     });
                 } else {
-                    let array = self.xread(parsed_pairs);
-                    _ = sender.send(Response::Xread(Array(Some(array))));
+                    let result = self.xread(&parsed_pairs);
+                    sender.send(Response::Xread(result.map_or(Array(None), |x| x.into())))?;
                 }
                 Ok(false)
             }
@@ -187,18 +206,18 @@ impl Stream {
         }
     }
 
-    fn check_stream_waiters(&mut self) {
+    fn check_stream_waiters(&mut self) -> Result<(), Array> {
         let mut new_waiters = VecDeque::new();
 
         while let Some(waiter) = self.stream_queue.pop_front() {
-            let (result, non_empty) = self.read(&waiter.streams);
-            if non_empty {
-                _ = waiter.tx.send(result);
+            if let Some(result) = self.xread(&waiter.streams) {
+                waiter.tx.send(result.into())?;
             } else {
                 new_waiters.push_back(waiter);
             }
         }
         self.stream_queue = new_waiters;
+        Ok(())
     }
 
     fn stream_id(id_state: StreamIdState, last: Option<&StreamEntry>) -> Result<StreamId, String> {
@@ -332,42 +351,31 @@ impl Stream {
         parsed_pairs
     }
 
-    fn read(&self, pairs: &Vec<(String, StreamId)>) -> (Vec<RespType>, bool) {
-        let mut result: Vec<RespType> = Vec::new();
+    fn xread(&self, pairs: &[(String, StreamId)]) -> Option<Vec<(String, Vec<StreamEntry>)>> {
+        let mut result: Vec<(String, Vec<StreamEntry>)> = Vec::new();
         let mut non_empty = false;
         for pair in pairs {
             let key = &pair.0;
             let start = pair.1;
             let mut stream_result = Vec::new();
-            stream_result.push(RespType::bulk(key.to_string()));
             if let Some(stream) = self.streams.get(key) {
                 for i in 0..stream.len() {
                     if stream[i].id > start {
-                        let mut elements = Vec::new();
-                        elements.push(RespType::bulk(stream[i].id.to_string()));
-                        let mut values = Vec::new();
-                        for value in &stream[i].values {
-                            values.push(RespType::bulk(value.0.to_string()));
-                            values.push(RespType::bulk(value.1.to_string()));
-                        }
-                        elements.push(RespType::array(values));
-                        let elements_array = RespType::array(elements);
-                        stream_result.push(RespType::array(vec![elements_array]));
+                        let entry = StreamEntry {
+                            id: stream[i].id,
+                            values: stream[i].values.iter().cloned().collect(),
+                        };
+                        stream_result.push(entry);
                         non_empty = true;
                     }
                 }
             }
-            result.push(RespType::array(stream_result));
+            result.push((key.to_string(), stream_result));
         }
-        (result, non_empty)
-    }
-
-    fn xread(&self, pairs: Vec<(String, StreamId)>) -> Vec<RespType> {
-        let (result, non_empty) = self.read(&pairs);
         if non_empty {
-            return result;
+            Some(result)
         } else {
-            Vec::new()
+            None
         }
     }
 }
