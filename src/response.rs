@@ -19,6 +19,7 @@ pub enum Response {
     Xadd(RespType),
     Xrange(Array),
     Xread(Array),
+    Incr(Integer),
 }
 
 impl Response {
@@ -45,6 +46,7 @@ impl Response {
             Self::Xadd(_) => panic!("Unexpected XADD value"),
             Self::Xrange(value) => RespType::Array(value).write_bytes(&mut buf),
             Self::Xread(value) => RespType::Array(value).write_bytes(&mut buf),
+            Self::Incr(value) => RespType::Integer(value).write_bytes(&mut buf),
         }
         socket.write_all(&buf).await.map_err(Error::from)
     }

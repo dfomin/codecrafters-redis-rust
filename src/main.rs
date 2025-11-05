@@ -46,7 +46,8 @@ async fn process_request(
         | Request::Lrange(_, _, _)
         | Request::Llen(_)
         | Request::Lpop(_, _)
-        | Request::Blpop(_, _) => kv_tx.send((request, sender)).await?,
+        | Request::Blpop(_, _)
+        | Request::Incr(_) => kv_tx.send((request, sender)).await?,
         Request::Type(key) => {
             let (tx, rx) = oneshot::channel();
             kv_tx.send((Request::Get(key.clone()), tx)).await?;
