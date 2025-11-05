@@ -158,7 +158,7 @@ impl Stream {
                     Ok(true)
                 }
                 Err(message) => {
-                    sender.send(Response::Xadd(RespType::error(message)))?;
+                    sender.send(Response::Xadd(RespType::error(&message)))?;
                     Ok(false)
                 }
             },

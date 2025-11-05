@@ -16,12 +16,16 @@ pub enum RespType {
 }
 
 impl RespType {
+    pub fn int(value: i64) -> RespType {
+        Self::Integer(Integer(value))
+    }
+
     pub fn simple(s: String) -> RespType {
         Self::SimpleString(SimpleString(s))
     }
 
-    pub fn error(s: String) -> RespType {
-        Self::SimpleError(SimpleError(s))
+    pub fn error(s: &str) -> RespType {
+        Self::SimpleError(SimpleError(s.to_string()))
     }
 
     pub fn bulk<T: Into<String>>(s: T) -> RespType {

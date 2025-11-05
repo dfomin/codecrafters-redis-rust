@@ -144,8 +144,13 @@ impl KVStore {
                 }
             }
             Request::Incr(key) => {
-                let value = self.incr(&key);
-                sender.send(Response::Incr(Integer(value)))?
+                if let Some(value) = self.incr(&key) {
+                    sender.send(Response::Incr(RespType::int(value)))?
+                } else {
+                    sender.send(Response::Incr(RespType::error(
+                        "ERR value is not an integer or out of range",
+                    )))?
+                }
             }
             _ => panic!("Unexpected request for kvstore {:?}", request),
         }
@@ -339,22 +344,16 @@ impl KVStore {
         }
     }
 
-    fn incr(&mut self, key: &str) -> i64 {
+    fn incr(&mut self, key: &str) -> Option<i64> {
         let entry = self.store.entry(key.to_string()).or_insert(KVStoreData {
             data: RedisType::String("0".to_string()),
             expire: None,
         });
         let number = match &entry.data {
-            RedisType::String(s) => {
-                if let Ok(number) = s.parse::<i64>() {
-                    number
-                } else {
-                    panic!("Unexpected value");
-                }
-            }
-            _ => panic!("Unexpected type"),
+            RedisType::String(s) => s.parse::<i64>().ok()?,
+            _ => return None,
         };
         entry.data = RedisType::String(format!("{}", number + 1));
-        number + 1
+        Some(number + 1)
     }
 }
