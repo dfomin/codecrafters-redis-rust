@@ -136,15 +136,14 @@ impl Stream {
         }
     }
 
-    pub async fn process(&mut self) -> Result<(), Array> {
+    pub async fn process(&mut self) {
         while let Some((request, sender)) = self.rx.recv().await {
             match self.process_request(request, sender).await {
-                Ok(true) => self.check_stream_waiters()?,
+                Ok(true) => self.check_stream_waiters(),
                 Err(_) => panic!("Unexpected error"),
                 _ => (),
             }
         }
-        Ok(())
     }
 
     async fn process_request(
@@ -206,18 +205,17 @@ impl Stream {
         }
     }
 
-    fn check_stream_waiters(&mut self) -> Result<(), Array> {
+    fn check_stream_waiters(&mut self) {
         let mut new_waiters = VecDeque::new();
 
         while let Some(waiter) = self.stream_queue.pop_front() {
             if let Some(result) = self.xread(&waiter.streams) {
-                waiter.tx.send(result.into())?;
+                _ = waiter.tx.send(result.into());
             } else {
                 new_waiters.push_back(waiter);
             }
         }
         self.stream_queue = new_waiters;
-        Ok(())
     }
 
     fn stream_id(id_state: StreamIdState, last: Option<&StreamEntry>) -> Result<StreamId, String> {

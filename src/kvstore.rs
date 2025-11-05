@@ -229,7 +229,7 @@ impl KVStore {
                 expire: None,
             };
             self.store.insert(key.to_string(), new_list);
-            size as i64
+            size
         }
     }
 
@@ -283,7 +283,7 @@ impl KVStore {
                 if start > end {
                     Vec::new()
                 } else {
-                    list.range(start..=end).map(|x| x.clone()).collect()
+                    list.range(start..=end).cloned().collect()
                 }
             }
         } else {

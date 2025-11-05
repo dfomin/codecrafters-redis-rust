@@ -87,7 +87,7 @@ impl Request {
                 {
                     let id = StreamIdState::parse(&array[2]).ok_or_else(|| anyhow!("Wrong id"))?;
                     let pairs = array[3..]
-                        .windows(2)
+                        .chunks(2)
                         .map(|slice| (slice[0].clone(), slice[1].clone()))
                         .collect();
                     return Ok(Request::Xadd(array[1].clone(), id, pairs));
