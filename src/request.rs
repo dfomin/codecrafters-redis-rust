@@ -24,6 +24,7 @@ pub enum Request {
     Xrange(String, Option<StreamId>, Option<StreamId>),
     Xread(Vec<(String, StreamIdWrapper)>, Option<u64>),
     Incr(String),
+    Multi,
 }
 
 impl Request {
@@ -152,6 +153,8 @@ impl Request {
                     return Ok(Request::Xread(pairs, Some(timeout)));
                 } else if array.len() == 2 && array[0].to_lowercase() == "incr" {
                     return Ok(Request::Incr(array[1].to_string()));
+                } else if array.len() == 1 && array[0].to_lowercase() == "multi" {
+                    return Ok(Request::Multi);
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));

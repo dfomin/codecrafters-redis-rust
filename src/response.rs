@@ -20,6 +20,7 @@ pub enum Response {
     Xrange(Array),
     Xread(Array),
     Incr(RespType),
+    Multi(SimpleString),
 }
 
 impl Response {
@@ -47,6 +48,7 @@ impl Response {
             Self::Xrange(value) => RespType::Array(value).write_bytes(&mut buf),
             Self::Xread(value) => RespType::Array(value).write_bytes(&mut buf),
             Self::Incr(value) => value.write_bytes(&mut buf),
+            Self::Multi(value) => RespType::SimpleString(value).write_bytes(&mut buf),
         }
         socket.write_all(&buf).await.map_err(Error::from)
     }
