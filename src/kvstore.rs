@@ -14,8 +14,7 @@ use tokio::{
 use crate::{
     redis_types::RedisType,
     request::Request,
-    resp_types::{Array, BulkString, Integer, RespType},
-    response::Response,
+    resp_types::{Array, BulkString, RespType},
 };
 
 pub struct KVStoreData {
@@ -26,8 +25,8 @@ pub struct KVStoreData {
 pub struct KVStore {
     store: HashMap<String, KVStoreData>,
     blpop_queue: HashMap<String, VecDeque<oneshot::Sender<String>>>,
-    pub tx: mpsc::Sender<(Request, oneshot::Sender<Response>)>,
-    rx: mpsc::Receiver<(Request, oneshot::Sender<Response>)>,
+    pub tx: mpsc::Sender<(Request, oneshot::Sender<RespType>)>,
+    rx: mpsc::Receiver<(Request, oneshot::Sender<RespType>)>,
 }
 
 impl KVStore {
@@ -54,53 +53,52 @@ impl KVStore {
     async fn process_request(
         &mut self,
         request: Request,
-        sender: Sender<Response>,
-    ) -> Result<Option<String>, Response> {
+        sender: Sender<RespType>,
+    ) -> Result<Option<String>, RespType> {
         let mut new_queue_key: Option<String> = None;
         match request {
             Request::Set(key, value, expire) => {
                 self.set(&key, &value, expire);
-                sender.send(Response::Set)?
+                sender.send(RespType::simple("OK"))?
             }
             Request::Get(key) => {
                 let value = self.get(&key);
-                sender.send(Response::Get(BulkString(value)))?
+                sender.send(RespType::BulkString(BulkString(value)))?
             }
             Request::Rpush(key, values) => {
                 let value = self.rpush(&key, &values);
                 new_queue_key = Some(key.clone());
-                sender.send(Response::Rpush(Integer(value)))?
+                sender.send(RespType::int(value))?
             }
             Request::Lpush(key, values) => {
                 let value = self.lpush(&key, &values);
                 new_queue_key = Some(key.clone());
-                sender.send(Response::Lpush(Integer(value)))?
+                sender.send(RespType::int(value))?
             }
             Request::Lrange(key, start, end) => {
                 let values = self.lrange(&key, start, end);
-                sender.send(Response::Lrange(Array(Some(
+                sender.send(RespType::array(
                     values.into_iter().map(|x| RespType::bulk(x)).collect(),
-                ))))?
+                ))?
             }
             Request::Llen(key) => {
                 let value = self.llen(&key);
-                sender.send(Response::Llen(Integer(value)))?
+                sender.send(RespType::int(value))?
             }
             Request::Lpop(key, count) => {
                 if let Some(count) = count {
                     let array = self.lpop_many(&key, count);
-                    let response = Response::Lpop(RespType::array(
-                        array.into_iter().map(|str| RespType::bulk(str)).collect(),
-                    ));
+                    let response =
+                        RespType::array(array.into_iter().map(|str| RespType::bulk(str)).collect());
                     sender.send(response)?
                 } else {
                     let value = self.lpop(&key);
-                    sender.send(Response::Lpop(RespType::BulkString(BulkString(value))))?
+                    sender.send(RespType::BulkString(BulkString(value)))?
                 }
             }
             Request::Blpop(key, timeout) => {
                 if let Some(value) = self.lpop(&key) {
-                    sender.send(Response::Blpop(RespType::bulk(value)))?
+                    sender.send(RespType::bulk(value))?
                 } else {
                     let (blpop_tx, blpop_rx) = oneshot::channel();
 
@@ -120,24 +118,20 @@ impl KVStore {
                                 Ok(Ok(element)) => {
                                     let bulk_key = RespType::bulk(key);
                                     let bulk_value = RespType::bulk(element);
-                                    _ = sender.send(Response::Blpop(RespType::array(vec![
-                                        bulk_key, bulk_value,
-                                    ])));
+                                    _ = sender.send(RespType::array(vec![bulk_key, bulk_value]));
                                 }
                                 Err(_) => {
-                                    _ = sender.send(Response::Blpop(RespType::Array(Array(None))));
+                                    _ = sender.send(RespType::Array(Array(None)));
                                 }
                                 _ => {
-                                    _ = sender.send(Response::Blpop(RespType::Array(Array(None))));
+                                    _ = sender.send(RespType::Array(Array(None)));
                                 }
                             }
                         } else {
                             if let Ok(element) = blpop_rx.await {
                                 let bulk_key = RespType::bulk(key);
                                 let bulk_value = RespType::bulk(element);
-                                _ = sender.send(Response::Blpop(RespType::array(vec![
-                                    bulk_key, bulk_value,
-                                ])));
+                                _ = sender.send(RespType::array(vec![bulk_key, bulk_value]));
                             }
                         }
                     });
@@ -145,11 +139,9 @@ impl KVStore {
             }
             Request::Incr(key) => {
                 if let Some(value) = self.incr(&key) {
-                    sender.send(Response::Incr(RespType::int(value)))?
+                    sender.send(RespType::int(value))?
                 } else {
-                    sender.send(Response::Incr(RespType::error(
-                        "value is not an integer or out of range",
-                    )))?
+                    sender.send(RespType::error("value is not an integer or out of range"))?
                 }
             }
             _ => panic!("Unexpected request for kvstore {:?}", request),

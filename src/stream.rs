@@ -15,7 +15,6 @@ use tokio::{
 use crate::{
     request::Request,
     resp_types::{Array, RespType},
-    response::Response,
 };
 
 #[derive(Debug)]
@@ -114,15 +113,15 @@ impl StreamIdWrapper {
 }
 
 struct StreamWaiter {
-    tx: Sender<Array>,
+    tx: Sender<Vec<(String, Vec<StreamEntry>)>>,
     streams: Vec<(String, StreamId)>,
 }
 
 pub struct Stream {
     streams: HashMap<String, Vec<StreamEntry>>,
     stream_queue: VecDeque<StreamWaiter>,
-    pub tx: mpsc::Sender<(Request, oneshot::Sender<Response>)>,
-    rx: mpsc::Receiver<(Request, oneshot::Sender<Response>)>,
+    pub tx: mpsc::Sender<(Request, oneshot::Sender<RespType>)>,
+    rx: mpsc::Receiver<(Request, oneshot::Sender<RespType>)>,
 }
 
 impl Stream {
@@ -149,24 +148,24 @@ impl Stream {
     async fn process_request(
         &mut self,
         request: Request,
-        sender: Sender<Response>,
-    ) -> Result<bool, Response> {
+        sender: Sender<RespType>,
+    ) -> Result<bool, RespType> {
         match request {
             Request::Xadd(key, id_state, values) => match self.xadd(&key, id_state, &values) {
                 Ok(id) => {
-                    sender.send(Response::Xadd(RespType::bulk(id.to_string())))?;
+                    sender.send(RespType::bulk(id.to_string()))?;
                     Ok(true)
                 }
                 Err(message) => {
-                    sender.send(Response::Xadd(RespType::error(&message)))?;
+                    sender.send(RespType::error(&message))?;
                     Ok(false)
                 }
             },
             Request::Xrange(key, start, end) => {
                 let values = self.xrange(&key, start, end);
-                sender.send(Response::Xrange(Array(Some(
+                sender.send(RespType::array(
                     values.into_iter().map(Into::into).collect(),
-                ))))?;
+                ))?;
                 Ok(false)
             }
             Request::Xread(pairs, timeout) => {
@@ -183,21 +182,21 @@ impl Stream {
                         if timeout > 0 {
                             match time::timeout(Duration::from_millis(timeout), queue_rx).await {
                                 Ok(Ok(result)) => {
-                                    sender.send(Response::Xread(result.into()))?;
+                                    sender.send(RespType::Array(result.into()))?;
                                 }
                                 _ => {
-                                    sender.send(Response::Xread(Array(None)))?;
+                                    sender.send(RespType::Array(Array(None)))?;
                                 }
                             }
                         } else {
                             let result = queue_rx.await.unwrap();
-                            sender.send(Response::Xread(result.into()))?;
+                            sender.send(RespType::Array(result.into()))?;
                         }
-                        Ok::<(), Response>(())
+                        Ok::<(), RespType>(())
                     });
                 } else {
                     let result = self.xread(&parsed_pairs);
-                    sender.send(Response::Xread(result.map_or(Array(None), |x| x.into())))?;
+                    sender.send(RespType::Array(result.map_or(Array(None), |x| x.into())))?;
                 }
                 Ok(false)
             }
@@ -210,7 +209,7 @@ impl Stream {
 
         while let Some(waiter) = self.stream_queue.pop_front() {
             if let Some(result) = self.xread(&waiter.streams) {
-                _ = waiter.tx.send(result.into());
+                _ = waiter.tx.send(result);
             } else {
                 new_waiters.push_back(waiter);
             }

@@ -1,5 +1,6 @@
 use anyhow::{Error, Result};
 use bytes::BytesMut;
+use tokio::{io::AsyncWriteExt, net::TcpStream};
 
 pub struct Integer(pub i64);
 pub struct SimpleString(pub String);
@@ -20,8 +21,8 @@ impl RespType {
         Self::Integer(Integer(value))
     }
 
-    pub fn simple(s: String) -> RespType {
-        Self::SimpleString(SimpleString(s))
+    pub fn simple(s: &str) -> RespType {
+        Self::SimpleString(SimpleString(s.to_string()))
     }
 
     pub fn error(s: &str) -> RespType {
@@ -65,6 +66,12 @@ impl RespType {
                 buf.extend_from_slice(b"*-1\r\n");
             }
         }
+    }
+
+    pub async fn write_to(self, socket: &mut TcpStream) -> Result<()> {
+        let mut buf = BytesMut::new();
+        self.write_bytes(&mut buf);
+        socket.write_all(&buf).await.map_err(Error::from)
     }
 }
 

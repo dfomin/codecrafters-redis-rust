@@ -2,7 +2,6 @@ mod kvstore;
 mod redis_types;
 mod request;
 mod resp_types;
-mod response;
 mod stream;
 
 use anyhow::{anyhow, Result};
@@ -13,15 +12,14 @@ use tokio::{
 };
 
 use request::Request;
-use response::Response;
 
 use crate::{
     kvstore::KVStore,
-    resp_types::{Array, BulkString, RespType, SimpleError, SimpleString},
+    resp_types::{Array, BulkString, RespType},
     stream::Stream,
 };
 
-fn send_and_check(sender: oneshot::Sender<Response>, response: Response) -> Result<()> {
+fn send_and_check(sender: oneshot::Sender<RespType>, response: RespType) -> Result<()> {
     sender
         .send(response)
         .map_err(|_| anyhow!("Can't send response"))?;
@@ -30,16 +28,22 @@ fn send_and_check(sender: oneshot::Sender<Response>, response: Response) -> Resu
 
 async fn process_request(
     request: Request,
-    sender: oneshot::Sender<Response>,
-    kv_tx: mpsc::Sender<(Request, oneshot::Sender<Response>)>,
-    stream_tx: mpsc::Sender<(Request, oneshot::Sender<Response>)>,
+    sender: oneshot::Sender<RespType>,
+    kv_tx: mpsc::Sender<(Request, oneshot::Sender<RespType>)>,
+    stream_tx: mpsc::Sender<(Request, oneshot::Sender<RespType>)>,
     transaction_context: &mut Option<Vec<Request>>,
 ) -> Result<()> {
-    match request {
-        Request::Ping => send_and_check(sender, Response::Pong)?,
-        Request::Echo(echo) => {
-            send_and_check(sender, Response::Echo(BulkString(Some(echo.to_string()))))?
+    if let Some(requests) = transaction_context {
+        if !matches!(request, Request::Exec) {
+            requests.push(request);
+            send_and_check(sender, RespType::simple("QUEUED"))?;
+            return Ok(());
         }
+    }
+
+    match request {
+        Request::Ping => send_and_check(sender, RespType::simple("PONG"))?,
+        Request::Echo(echo) => send_and_check(sender, RespType::bulk(echo))?,
         Request::Set(_, _, _)
         | Request::Get(_)
         | Request::Rpush(_, _)
@@ -51,30 +55,27 @@ async fn process_request(
         | Request::Incr(_) => kv_tx.send((request, sender)).await?,
         Request::Multi => {
             *transaction_context = Some(Vec::new());
-            send_and_check(sender, Response::Multi(SimpleString("OK".to_string())))?
+            send_and_check(sender, RespType::simple("OK"))?
         }
         Request::Exec => {
             if let Some(_) = transaction_context {
                 *transaction_context = None;
-                send_and_check(sender, Response::Exec(RespType::array(Vec::new())))?
+                send_and_check(sender, RespType::array(Vec::new()))?
             } else {
-                send_and_check(
-                    sender,
-                    Response::Exec(RespType::error("EXEC without MULTI")),
-                )?
+                send_and_check(sender, RespType::error("EXEC without MULTI"))?
             }
         }
         Request::Type(key) => {
             let (tx, rx) = oneshot::channel();
             kv_tx.send((Request::Get(key.clone()), tx)).await?;
-            if let Response::Get(BulkString(Some(_))) = rx.await? {
-                send_and_check(sender, Response::Type(SimpleString("string".to_string())))?;
+            if let RespType::BulkString(BulkString(Some(_))) = rx.await? {
+                send_and_check(sender, RespType::simple("string"))?;
             } else {
                 let (tx, rx) = oneshot::channel();
                 stream_tx
                     .send((Request::Xrange(key, None, None), tx))
                     .await?;
-                let response_string = if let Response::Xrange(Array(Some(array))) = rx.await? {
+                let response_string = if let RespType::Array(Array(Some(array))) = rx.await? {
                     if !array.is_empty() {
                         "stream"
                     } else {
@@ -83,10 +84,7 @@ async fn process_request(
                 } else {
                     "none"
                 };
-                send_and_check(
-                    sender,
-                    Response::Type(SimpleString(response_string.to_string())),
-                )?;
+                send_and_check(sender, RespType::simple(response_string))?;
             }
         }
         Request::Xadd(_, _, _) | Request::Xrange(_, _, _) | Request::Xread(_, _) => {
@@ -98,8 +96,8 @@ async fn process_request(
 
 async fn handle_connection(
     mut socket: TcpStream,
-    kv_tx: mpsc::Sender<(Request, oneshot::Sender<Response>)>,
-    stream_tx: mpsc::Sender<(Request, oneshot::Sender<Response>)>,
+    kv_tx: mpsc::Sender<(Request, oneshot::Sender<RespType>)>,
+    stream_tx: mpsc::Sender<(Request, oneshot::Sender<RespType>)>,
 ) -> Result<()> {
     let mut transaction_context: Option<Vec<Request>> = None;
     loop {
