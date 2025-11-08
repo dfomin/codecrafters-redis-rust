@@ -148,7 +148,7 @@ impl KVStore {
                     sender.send(Response::Incr(RespType::int(value)))?
                 } else {
                     sender.send(Response::Incr(RespType::error(
-                        "ERR value is not an integer or out of range",
+                        "value is not an integer or out of range",
                     )))?
                 }
             }

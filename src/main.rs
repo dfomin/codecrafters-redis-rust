@@ -17,7 +17,7 @@ use response::Response;
 
 use crate::{
     kvstore::KVStore,
-    resp_types::{Array, BulkString, SimpleString},
+    resp_types::{Array, BulkString, SimpleError, SimpleString},
     stream::Stream,
 };
 
@@ -33,6 +33,7 @@ async fn process_request(
     sender: oneshot::Sender<Response>,
     kv_tx: mpsc::Sender<(Request, oneshot::Sender<Response>)>,
     stream_tx: mpsc::Sender<(Request, oneshot::Sender<Response>)>,
+    transaction_context: &mut Option<Vec<Request>>,
 ) -> Result<()> {
     match request {
         Request::Ping => send_and_check(sender, Response::Pong)?,
@@ -48,7 +49,14 @@ async fn process_request(
         | Request::Lpop(_, _)
         | Request::Blpop(_, _)
         | Request::Incr(_) => kv_tx.send((request, sender)).await?,
-        Request::Multi => send_and_check(sender, Response::Multi(SimpleString("OK".to_string())))?,
+        Request::Multi => {
+            *transaction_context = Some(Vec::new());
+            send_and_check(sender, Response::Multi(SimpleString("OK".to_string())))?
+        }
+        Request::Exec => send_and_check(
+            sender,
+            Response::Exec(SimpleError("EXEC without MULTI".to_string())),
+        )?,
         Request::Type(key) => {
             let (tx, rx) = oneshot::channel();
             kv_tx.send((Request::Get(key.clone()), tx)).await?;
@@ -86,6 +94,7 @@ async fn handle_connection(
     kv_tx: mpsc::Sender<(Request, oneshot::Sender<Response>)>,
     stream_tx: mpsc::Sender<(Request, oneshot::Sender<Response>)>,
 ) -> Result<()> {
+    let mut transaction_context: Option<Vec<Request>> = None;
     loop {
         let mut buffer = [0u8; 1024];
         let size = socket.read(&mut buffer).await?;
@@ -95,7 +104,14 @@ async fn handle_connection(
         let (tx_client, rx_client) = oneshot::channel();
         let data = buffer[..size].to_vec();
         let request = Request::parse(&data)?;
-        process_request(request, tx_client, kv_tx.clone(), stream_tx.clone()).await?;
+        process_request(
+            request,
+            tx_client,
+            kv_tx.clone(),
+            stream_tx.clone(),
+            &mut transaction_context,
+        )
+        .await?;
         let response = rx_client.await?;
         response.write_to(&mut socket).await?;
     }
