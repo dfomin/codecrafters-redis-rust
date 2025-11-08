@@ -17,7 +17,7 @@ use response::Response;
 
 use crate::{
     kvstore::KVStore,
-    resp_types::{Array, BulkString, SimpleError, SimpleString},
+    resp_types::{Array, BulkString, RespType, SimpleError, SimpleString},
     stream::Stream,
 };
 
@@ -53,10 +53,17 @@ async fn process_request(
             *transaction_context = Some(Vec::new());
             send_and_check(sender, Response::Multi(SimpleString("OK".to_string())))?
         }
-        Request::Exec => send_and_check(
-            sender,
-            Response::Exec(SimpleError("EXEC without MULTI".to_string())),
-        )?,
+        Request::Exec => {
+            if let Some(_) = transaction_context {
+                *transaction_context = None;
+                send_and_check(sender, Response::Exec(RespType::array(Vec::new())))?
+            } else {
+                send_and_check(
+                    sender,
+                    Response::Exec(RespType::error("EXEC without MULTI")),
+                )?
+            }
+        }
         Request::Type(key) => {
             let (tx, rx) = oneshot::channel();
             kv_tx.send((Request::Get(key.clone()), tx)).await?;
