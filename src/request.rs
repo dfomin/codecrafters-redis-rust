@@ -28,6 +28,11 @@ pub enum Request {
     Exec,
 }
 
+pub enum RequestType {
+    Single(Request),
+    Transaction(Vec<Request>),
+}
+
 impl Request {
     pub fn parse(data: &[u8]) -> Result<Request> {
         let mut index = 0;

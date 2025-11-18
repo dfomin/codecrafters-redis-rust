@@ -2,12 +2,22 @@ use anyhow::{Error, Result};
 use bytes::BytesMut;
 use tokio::{io::AsyncWriteExt, net::TcpStream};
 
+#[derive(Debug)]
 pub struct Integer(pub i64);
+
+#[derive(Debug)]
 pub struct SimpleString(pub String);
+
+#[derive(Debug)]
 pub struct SimpleError(pub String);
+
+#[derive(Debug)]
 pub struct BulkString(pub Option<String>);
+
+#[derive(Debug)]
 pub struct Array(pub Option<Vec<RespType>>);
 
+#[derive(Debug)]
 pub enum RespType {
     Integer(Integer),
     SimpleString(SimpleString),

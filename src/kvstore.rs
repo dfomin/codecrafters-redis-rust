@@ -13,9 +13,14 @@ use tokio::{
 
 use crate::{
     redis_types::RedisType,
-    request::Request,
+    request::{Request, RequestType},
     resp_types::{Array, BulkString, RespType},
 };
+
+enum ProcessResult {
+    NonBlocking(RespType),
+    Blpop(String, Option<f64>),
+}
 
 pub struct KVStoreData {
     data: RedisType,
@@ -25,8 +30,8 @@ pub struct KVStoreData {
 pub struct KVStore {
     store: HashMap<String, KVStoreData>,
     blpop_queue: HashMap<String, VecDeque<oneshot::Sender<String>>>,
-    pub tx: mpsc::Sender<(Request, oneshot::Sender<RespType>)>,
-    rx: mpsc::Receiver<(Request, oneshot::Sender<RespType>)>,
+    pub tx: mpsc::Sender<(RequestType, oneshot::Sender<RespType>)>,
+    rx: mpsc::Receiver<(RequestType, oneshot::Sender<RespType>)>,
 }
 
 impl KVStore {
@@ -41,112 +46,152 @@ impl KVStore {
     }
 
     pub async fn process(&mut self) {
-        while let Some((request, sender)) = self.rx.recv().await {
-            match self.process_request(request, sender).await {
-                Ok(Some(key)) => self.check_blocking_clients(&key),
-                Err(_) => panic!("Unexpected error"),
-                _ => (),
+        while let Some((request_type, sender)) = self.rx.recv().await {
+            match request_type {
+                RequestType::Single(request) => {
+                    let response = self.process_single_request(request);
+                    match response {
+                        ProcessResult::NonBlocking(response) => sender.send(response).ok().unwrap(),
+                        ProcessResult::Blpop(key, timeout) => {
+                            self.create_blpop_channel(sender, key, timeout);
+                        }
+                    }
+                }
+                RequestType::Transaction(requests) => {
+                    let mut responses = Vec::new();
+                    for request in requests {
+                        let response = self.process_single_request(request);
+                        if let ProcessResult::NonBlocking(response) = response {
+                            responses.push(response);
+                        } else {
+                            panic!("Blocking operations shouldn't be inside transaction");
+                        }
+                    }
+                    sender
+                        .send(RespType::array(responses))
+                        .expect("Send shouldn't fail");
+                }
             }
         }
     }
 
-    async fn process_request(
+    fn process_single_request(&mut self, request: Request) -> ProcessResult {
+        match self.process_request(request) {
+            Ok((response, key)) => {
+                if let Some(key) = key {
+                    self.check_blocking_clients(&key);
+                }
+                response
+            }
+            Err(_) => panic!("Unexpected error"),
+        }
+    }
+
+    fn process_request(
         &mut self,
         request: Request,
-        sender: Sender<RespType>,
-    ) -> Result<Option<String>, RespType> {
+    ) -> Result<(ProcessResult, Option<String>), RespType> {
         let mut new_queue_key: Option<String> = None;
-        match request {
+        let response = match request {
             Request::Set(key, value, expire) => {
                 self.set(&key, &value, expire);
-                sender.send(RespType::simple("OK"))?
+                ProcessResult::NonBlocking(RespType::simple("OK"))
             }
             Request::Get(key) => {
                 let value = self.get(&key);
-                sender.send(RespType::BulkString(BulkString(value)))?
+                ProcessResult::NonBlocking(RespType::BulkString(BulkString(value)))
             }
             Request::Rpush(key, values) => {
                 let value = self.rpush(&key, &values);
                 new_queue_key = Some(key.clone());
-                sender.send(RespType::int(value))?
+                ProcessResult::NonBlocking(RespType::int(value))
             }
             Request::Lpush(key, values) => {
                 let value = self.lpush(&key, &values);
                 new_queue_key = Some(key.clone());
-                sender.send(RespType::int(value))?
+                ProcessResult::NonBlocking(RespType::int(value))
             }
             Request::Lrange(key, start, end) => {
                 let values = self.lrange(&key, start, end);
-                sender.send(RespType::array(
+                ProcessResult::NonBlocking(RespType::array(
                     values.into_iter().map(|x| RespType::bulk(x)).collect(),
-                ))?
+                ))
             }
             Request::Llen(key) => {
                 let value = self.llen(&key);
-                sender.send(RespType::int(value))?
+                ProcessResult::NonBlocking(RespType::int(value))
             }
             Request::Lpop(key, count) => {
                 if let Some(count) = count {
                     let array = self.lpop_many(&key, count);
-                    let response =
-                        RespType::array(array.into_iter().map(|str| RespType::bulk(str)).collect());
-                    sender.send(response)?
+                    ProcessResult::NonBlocking(RespType::array(
+                        array.into_iter().map(|str| RespType::bulk(str)).collect(),
+                    ))
                 } else {
                     let value = self.lpop(&key);
-                    sender.send(RespType::BulkString(BulkString(value)))?
+                    ProcessResult::NonBlocking(RespType::BulkString(BulkString(value)))
                 }
             }
             Request::Blpop(key, timeout) => {
                 if let Some(value) = self.lpop(&key) {
-                    sender.send(RespType::bulk(value))?
+                    ProcessResult::NonBlocking(RespType::bulk(value))
                 } else {
-                    let (blpop_tx, blpop_rx) = oneshot::channel();
-
-                    self.blpop_queue
-                        .entry(key.clone())
-                        .or_default()
-                        .push_back(blpop_tx);
-
-                    tokio::spawn(async move {
-                        if let Some(timeout) = timeout {
-                            match time::timeout(
-                                Duration::from_millis((timeout * 1000.0) as u64),
-                                blpop_rx,
-                            )
-                            .await
-                            {
-                                Ok(Ok(element)) => {
-                                    let bulk_key = RespType::bulk(key);
-                                    let bulk_value = RespType::bulk(element);
-                                    _ = sender.send(RespType::array(vec![bulk_key, bulk_value]));
-                                }
-                                Err(_) => {
-                                    _ = sender.send(RespType::Array(Array(None)));
-                                }
-                                _ => {
-                                    _ = sender.send(RespType::Array(Array(None)));
-                                }
-                            }
-                        } else {
-                            if let Ok(element) = blpop_rx.await {
-                                let bulk_key = RespType::bulk(key);
-                                let bulk_value = RespType::bulk(element);
-                                _ = sender.send(RespType::array(vec![bulk_key, bulk_value]));
-                            }
-                        }
-                    });
+                    ProcessResult::Blpop(key, timeout)
                 }
             }
             Request::Incr(key) => {
                 if let Some(value) = self.incr(&key) {
-                    sender.send(RespType::int(value))?
+                    ProcessResult::NonBlocking(RespType::int(value))
                 } else {
-                    sender.send(RespType::error("value is not an integer or out of range"))?
+                    ProcessResult::NonBlocking(RespType::error(
+                        "value is not an integer or out of range",
+                    ))
                 }
             }
             _ => panic!("Unexpected request for kvstore {:?}", request),
-        }
-        Ok(new_queue_key)
+        };
+
+        Ok((response, new_queue_key))
+    }
+
+    fn create_blpop_channel(
+        &mut self,
+        sender: Sender<RespType>,
+        key: String,
+        timeout: Option<f64>,
+    ) {
+        let (blpop_tx, blpop_rx) = oneshot::channel();
+
+        self.blpop_queue
+            .entry(key.clone())
+            .or_default()
+            .push_back(blpop_tx);
+
+        tokio::spawn(async move {
+            if let Some(timeout) = timeout {
+                match time::timeout(Duration::from_millis((timeout * 1000.0) as u64), blpop_rx)
+                    .await
+                {
+                    Ok(Ok(element)) => {
+                        let bulk_key = RespType::bulk(key);
+                        let bulk_value = RespType::bulk(element);
+                        _ = sender.send(RespType::array(vec![bulk_key, bulk_value]));
+                    }
+                    Err(_) => {
+                        _ = sender.send(RespType::Array(Array(None)));
+                    }
+                    _ => {
+                        _ = sender.send(RespType::Array(Array(None)));
+                    }
+                }
+            } else {
+                if let Ok(element) = blpop_rx.await {
+                    let bulk_key = RespType::bulk(key);
+                    let bulk_value = RespType::bulk(element);
+                    _ = sender.send(RespType::array(vec![bulk_key, bulk_value]));
+                }
+            }
+        });
     }
 
     fn check_blocking_clients(&mut self, key: &str) {

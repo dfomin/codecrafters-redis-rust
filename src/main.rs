@@ -15,6 +15,7 @@ use request::Request;
 
 use crate::{
     kvstore::KVStore,
+    request::RequestType,
     resp_types::{Array, BulkString, RespType},
     stream::Stream,
 };
@@ -29,7 +30,7 @@ fn send_and_check(sender: oneshot::Sender<RespType>, response: RespType) -> Resu
 async fn process_request(
     request: Request,
     sender: oneshot::Sender<RespType>,
-    kv_tx: mpsc::Sender<(Request, oneshot::Sender<RespType>)>,
+    kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<RespType>)>,
     stream_tx: mpsc::Sender<(Request, oneshot::Sender<RespType>)>,
     transaction_context: &mut Option<Vec<Request>>,
 ) -> Result<()> {
@@ -52,22 +53,26 @@ async fn process_request(
         | Request::Llen(_)
         | Request::Lpop(_, _)
         | Request::Blpop(_, _)
-        | Request::Incr(_) => kv_tx.send((request, sender)).await?,
+        | Request::Incr(_) => kv_tx.send((RequestType::Single(request), sender)).await?,
         Request::Multi => {
             *transaction_context = Some(Vec::new());
             send_and_check(sender, RespType::simple("OK"))?
         }
         Request::Exec => {
-            if let Some(_) = transaction_context {
+            if let Some(requests) = transaction_context.take() {
+                kv_tx
+                    .send((RequestType::Transaction(requests), sender))
+                    .await?;
                 *transaction_context = None;
-                send_and_check(sender, RespType::array(Vec::new()))?
             } else {
                 send_and_check(sender, RespType::error("EXEC without MULTI"))?
             }
         }
         Request::Type(key) => {
             let (tx, rx) = oneshot::channel();
-            kv_tx.send((Request::Get(key.clone()), tx)).await?;
+            kv_tx
+                .send((RequestType::Single(Request::Get(key.clone())), tx))
+                .await?;
             if let RespType::BulkString(BulkString(Some(_))) = rx.await? {
                 send_and_check(sender, RespType::simple("string"))?;
             } else {
@@ -96,7 +101,7 @@ async fn process_request(
 
 async fn handle_connection(
     mut socket: TcpStream,
-    kv_tx: mpsc::Sender<(Request, oneshot::Sender<RespType>)>,
+    kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<RespType>)>,
     stream_tx: mpsc::Sender<(Request, oneshot::Sender<RespType>)>,
 ) -> Result<()> {
     let mut transaction_context: Option<Vec<Request>> = None;
