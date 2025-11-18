@@ -26,6 +26,7 @@ pub enum Request {
     Incr(String),
     Multi,
     Exec,
+    Discard,
 }
 
 pub enum RequestType {
@@ -163,6 +164,8 @@ impl Request {
                     return Ok(Request::Multi);
                 } else if array.len() == 1 && array[0].to_lowercase() == "exec" {
                     return Ok(Request::Exec);
+                } else if array.len() == 1 && array[0].to_lowercase() == "discard" {
+                    return Ok(Request::Discard);
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));

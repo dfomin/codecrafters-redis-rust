@@ -35,7 +35,7 @@ async fn process_request(
     transaction_context: &mut Option<Vec<Request>>,
 ) -> Result<()> {
     if let Some(requests) = transaction_context {
-        if !matches!(request, Request::Exec) {
+        if !matches!(request, Request::Exec) && !matches!(request, Request::Discard) {
             requests.push(request);
             send_and_check(sender, RespType::simple("QUEUED"))?;
             return Ok(());
@@ -62,10 +62,16 @@ async fn process_request(
             if let Some(requests) = transaction_context.take() {
                 kv_tx
                     .send((RequestType::Transaction(requests), sender))
-                    .await?;
-                *transaction_context = None;
+                    .await?
             } else {
                 send_and_check(sender, RespType::error("EXEC without MULTI"))?
+            }
+        }
+        Request::Discard => {
+            if let Some(_) = transaction_context.take() {
+                send_and_check(sender, RespType::simple("OK"))?
+            } else {
+                send_and_check(sender, RespType::error("DISCARD without MULTI"))?
             }
         }
         Request::Type(key) => {
