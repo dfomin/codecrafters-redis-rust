@@ -49,40 +49,45 @@ impl KVStore {
         while let Some((request_type, sender)) = self.rx.recv().await {
             match request_type {
                 RequestType::Single(request) => {
-                    let response = self.process_single_request(request);
+                    let (response, key) = self.process_single_request(request);
                     match response {
                         ProcessResult::NonBlocking(response) => sender.send(response).ok().unwrap(),
                         ProcessResult::Blpop(key, timeout) => {
                             self.create_blpop_channel(sender, key, timeout);
                         }
                     }
+                    if let Some(key) = key {
+                        self.check_blocking_clients(&key);
+                    }
                 }
                 RequestType::Transaction(requests) => {
                     let mut responses = Vec::new();
+                    let mut keys = Vec::new();
                     for request in requests {
-                        let response = self.process_single_request(request);
+                        let (response, key) = self.process_single_request(request);
                         if let ProcessResult::NonBlocking(response) = response {
                             responses.push(response);
                         } else {
                             panic!("Blocking operations shouldn't be inside transaction");
                         }
+                        if let Some(key) = key {
+                            keys.push(key);
+                        }
                     }
                     sender
                         .send(RespType::array(responses))
                         .expect("Send shouldn't fail");
+                    for key in keys {
+                        self.check_blocking_clients(&key);
+                    }
                 }
             }
         }
     }
 
-    fn process_single_request(&mut self, request: Request) -> ProcessResult {
+    fn process_single_request(&mut self, request: Request) -> (ProcessResult, Option<String>) {
         match self.process_request(request) {
-            Ok((response, key)) => {
-                if let Some(key) = key {
-                    self.check_blocking_clients(&key);
-                }
-                response
-            }
+            Ok((response, key)) => (response, key),
             Err(_) => panic!("Unexpected error"),
         }
     }
