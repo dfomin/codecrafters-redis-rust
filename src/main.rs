@@ -1,4 +1,6 @@
 mod kvstore;
+mod redis_list;
+mod redis_string;
 mod redis_types;
 mod request;
 mod resp_types;

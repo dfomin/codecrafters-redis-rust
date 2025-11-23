@@ -1,7 +1,7 @@
-use std::collections::VecDeque;
+use crate::{redis_list::RedisList, redis_string::RedisString};
 
 #[derive(Clone)]
 pub enum RedisType {
-    String(String),
-    List(VecDeque<String>),
+    String(RedisString),
+    List(RedisList),
 }

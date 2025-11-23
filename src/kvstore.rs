@@ -12,6 +12,8 @@ use tokio::{
 };
 
 use crate::{
+    redis_list::RedisList,
+    redis_string::RedisString,
     redis_types::RedisType,
     request::{Request, RequestType},
     resp_types::{Array, BulkString, RespType},
@@ -229,7 +231,7 @@ impl KVStore {
 
     fn set(&mut self, key: &str, value: &str, expire: Option<SystemTime>) {
         let data = KVStoreData {
-            data: RedisType::String(value.to_string()),
+            data: RedisType::String(RedisString::from(value)),
             expire,
         };
         self.store.insert(key.to_string(), data);
@@ -240,7 +242,7 @@ impl KVStore {
             Some(KVStoreData {
                 data: RedisType::String(data),
                 expire: Some(expire),
-            }) if *expire > SystemTime::now() => Some(data.clone()),
+            }) if *expire > SystemTime::now() => Some(data.value.clone()),
 
             Some(KVStoreData {
                 expire: Some(_), ..
@@ -252,7 +254,7 @@ impl KVStore {
             Some(KVStoreData {
                 data: RedisType::String(data),
                 ..
-            }) => Some(data.clone()),
+            }) => Some(data.value.clone()),
 
             _ => None,
         }
@@ -264,23 +266,18 @@ impl KVStore {
             ..
         }) = self.store.get_mut(key)
         {
-            let result = list.len() + values.len();
-            for value in values {
-                list.push_back(value.to_string());
-            }
-            result as i64
+            list.rpush(values)
         } else {
-            let size = values.len() as i64;
-            let mut list = VecDeque::new();
-            for value in values.into_iter() {
-                list.push_back(value.to_string());
-            }
-            let new_list = KVStoreData {
-                data: RedisType::List(list),
-                expire: None,
-            };
-            self.store.insert(key.to_string(), new_list);
-            size
+            let mut redis_list = RedisList::new();
+            let result = redis_list.rpush(values);
+            self.store.insert(
+                key.to_string(),
+                KVStoreData {
+                    data: RedisType::List(redis_list),
+                    expire: None,
+                },
+            );
+            result
         }
     }
 
@@ -290,23 +287,18 @@ impl KVStore {
             ..
         }) = self.store.get_mut(key)
         {
-            let result = list.len() + values.len();
-            for value in values {
-                list.push_front(value.to_string());
-            }
-            result as i64
+            list.lpush(values)
         } else {
-            let size = values.len() as i64;
-            let mut list = VecDeque::new();
-            for value in values.into_iter() {
-                list.push_front(value.to_string());
-            }
-            let new_list = KVStoreData {
-                data: RedisType::List(list),
-                expire: None,
-            };
-            self.store.insert(key.to_string(), new_list);
-            size as i64
+            let mut redis_list = RedisList::new();
+            let result = redis_list.lpush(values);
+            self.store.insert(
+                key.to_string(),
+                KVStoreData {
+                    data: RedisType::List(redis_list),
+                    expire: None,
+                },
+            );
+            result
         }
     }
 
@@ -316,27 +308,7 @@ impl KVStore {
             ..
         }) = self.store.get(key)
         {
-            if start >= list.len() as i64 {
-                Vec::new()
-            } else {
-                let start = if start >= 0 {
-                    start
-                } else {
-                    (list.len() as i64 + start).max(0)
-                } as usize;
-
-                let end = if end >= 0 {
-                    end.min(list.len() as i64 - 1)
-                } else {
-                    (list.len() as i64 + end).max(0)
-                } as usize;
-
-                if start > end {
-                    Vec::new()
-                } else {
-                    list.range(start..=end).cloned().collect()
-                }
-            }
+            list.lrange(start, end)
         } else {
             Vec::new()
         }
@@ -348,7 +320,7 @@ impl KVStore {
             ..
         }) = self.store.get(key)
         {
-            list.len() as i64
+            list.llen()
         } else {
             0
         }
@@ -360,7 +332,7 @@ impl KVStore {
             ..
         }) = self.store.get_mut(key)
         {
-            list.pop_front()
+            list.lpop()
         } else {
             None
         }
@@ -372,30 +344,27 @@ impl KVStore {
             ..
         }) = self.store.get_mut(key)
         {
-            let mut result = Vec::new();
-            for _ in 0..count {
-                if let Some(value) = list.pop_front() {
-                    result.push(value.to_string());
-                } else {
-                    break;
-                }
-            }
-            result
+            list.lpop_many(count)
         } else {
             Vec::new()
         }
     }
 
     fn incr(&mut self, key: &str) -> Option<i64> {
-        let entry = self.store.entry(key.to_string()).or_insert(KVStoreData {
-            data: RedisType::String("0".to_string()),
-            expire: None,
-        });
-        let number = match &entry.data {
-            RedisType::String(s) => s.parse::<i64>().ok()?,
-            _ => return None,
-        };
-        entry.data = RedisType::String(format!("{}", number + 1));
-        Some(number + 1)
+        match self.store.get_mut(key) {
+            Some(KVStoreData {
+                data: RedisType::String(s),
+                ..
+            }) => s.incr(),
+            None => {
+                let value = KVStoreData {
+                    data: RedisType::String(RedisString::from("1")),
+                    expire: None,
+                };
+                self.store.insert(key.to_string(), value);
+                Some(1)
+            }
+            _ => panic!("INCR on non string"),
+        }
     }
 }
