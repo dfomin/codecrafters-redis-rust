@@ -117,14 +117,14 @@ struct StreamWaiter {
     streams: Vec<(String, StreamId)>,
 }
 
-pub struct Stream {
+pub struct RedisStream {
     streams: HashMap<String, Vec<StreamEntry>>,
     stream_queue: VecDeque<StreamWaiter>,
     pub tx: mpsc::Sender<(Request, oneshot::Sender<RespType>)>,
     rx: mpsc::Receiver<(Request, oneshot::Sender<RespType>)>,
 }
 
-impl Stream {
+impl RedisStream {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel(128);
         Self {
@@ -285,7 +285,7 @@ impl Stream {
         values: &[(String, String)],
     ) -> Result<StreamId, String> {
         let stream = self.streams.entry(key.to_string()).or_default();
-        let id = Stream::stream_id(id_state, stream.last())?;
+        let id = RedisStream::stream_id(id_state, stream.last())?;
         stream.push(StreamEntry {
             id,
             values: values

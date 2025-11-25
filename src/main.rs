@@ -1,12 +1,13 @@
 mod kvstore;
 mod redis_list;
+mod redis_stream;
 mod redis_string;
 mod redis_types;
 mod request;
 mod resp_types;
-mod stream;
 
 use anyhow::{anyhow, Result};
+use clap::Parser;
 use tokio::{
     io::AsyncReadExt,
     net::{TcpListener, TcpStream},
@@ -17,9 +18,9 @@ use request::Request;
 
 use crate::{
     kvstore::KVStore,
+    redis_stream::RedisStream,
     request::RequestType,
     resp_types::{Array, BulkString, RespType},
-    stream::Stream,
 };
 
 fn send_and_check(sender: oneshot::Sender<RespType>, response: RespType) -> Result<()> {
@@ -135,11 +136,19 @@ async fn handle_connection(
     }
 }
 
+#[derive(Parser, Debug)]
+struct Args {
+    #[arg(short, long, default_value_t = 6379)]
+    port: u64,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    let listener = TcpListener::bind("127.0.0.1:6379").await?;
+    let args = Args::parse();
+    let port = args.port;
+    let listener = TcpListener::bind(format!("127.0.0.1:{port}")).await?;
     let mut store = KVStore::new();
-    let mut stream = Stream::new();
+    let mut stream = RedisStream::new();
 
     let kv_tx = store.tx.clone();
     tokio::spawn(async move { store.process().await });

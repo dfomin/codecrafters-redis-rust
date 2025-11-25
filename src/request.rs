@@ -3,8 +3,8 @@ use std::time::{Duration, SystemTime};
 use anyhow::{anyhow, Error, Result};
 
 use crate::{
+    redis_stream::{StreamId, StreamIdState, StreamIdWrapper},
     resp_types::parse_array,
-    stream::{StreamId, StreamIdState, StreamIdWrapper},
 };
 
 #[derive(Debug)]
