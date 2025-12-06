@@ -16,12 +16,7 @@ use tokio::{
 
 use request::Request;
 
-use crate::{
-    kvstore::KVStore,
-    redis_stream::RedisStream,
-    request::RequestType,
-    resp_types::{Array, BulkString, RespType},
-};
+use crate::{kvstore::KVStore, request::RequestType, resp_types::RespType};
 
 fn send_and_check(sender: oneshot::Sender<RespType>, response: RespType) -> Result<()> {
     sender
@@ -34,7 +29,6 @@ async fn process_request(
     request: Request,
     sender: oneshot::Sender<RespType>,
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<RespType>)>,
-    stream_tx: mpsc::Sender<(Request, oneshot::Sender<RespType>)>,
     transaction_context: &mut Option<Vec<Request>>,
 ) -> Result<()> {
     if let Some(requests) = transaction_context {
@@ -56,6 +50,8 @@ async fn process_request(
         | Request::Llen(_)
         | Request::Lpop(_, _)
         | Request::Blpop(_, _)
+        | Request::Xadd(_, _, _)
+        | Request::Xrange(_, _, _)
         | Request::Incr(_) => kv_tx.send((RequestType::Single(request), sender)).await?,
         Request::Multi => {
             *transaction_context = Some(Vec::new());
@@ -80,29 +76,12 @@ async fn process_request(
         Request::Type(key) => {
             let (tx, rx) = oneshot::channel();
             kv_tx
-                .send((RequestType::Single(Request::Get(key.clone())), tx))
+                .send((RequestType::Single(Request::Type(key.clone())), tx))
                 .await?;
-            if let RespType::BulkString(BulkString(Some(_))) = rx.await? {
-                send_and_check(sender, RespType::simple("string"))?;
-            } else {
-                let (tx, rx) = oneshot::channel();
-                stream_tx
-                    .send((Request::Xrange(key, None, None), tx))
-                    .await?;
-                let response_string = if let RespType::Array(Array(Some(array))) = rx.await? {
-                    if !array.is_empty() {
-                        "stream"
-                    } else {
-                        "none"
-                    }
-                } else {
-                    "none"
-                };
-                send_and_check(sender, RespType::simple(response_string))?;
-            }
+            send_and_check(sender, rx.await?)?;
         }
-        Request::Xadd(_, _, _) | Request::Xrange(_, _, _) | Request::Xread(_, _) => {
-            stream_tx.send((request, sender)).await?
+        Request::Xread(_, _) => {
+            // stream_tx.send((request, sender)).await?
         }
     }
     Ok(())
@@ -111,7 +90,6 @@ async fn process_request(
 async fn handle_connection(
     mut socket: TcpStream,
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<RespType>)>,
-    stream_tx: mpsc::Sender<(Request, oneshot::Sender<RespType>)>,
 ) -> Result<()> {
     let mut transaction_context: Option<Vec<Request>> = None;
     loop {
@@ -123,14 +101,7 @@ async fn handle_connection(
         let (tx_client, rx_client) = oneshot::channel();
         let data = buffer[..size].to_vec();
         let request = Request::parse(&data)?;
-        process_request(
-            request,
-            tx_client,
-            kv_tx.clone(),
-            stream_tx.clone(),
-            &mut transaction_context,
-        )
-        .await?;
+        process_request(request, tx_client, kv_tx.clone(), &mut transaction_context).await?;
         let response = rx_client.await?;
         response.write_to(&mut socket).await?;
     }
@@ -148,20 +119,15 @@ async fn main() -> Result<()> {
     let port = args.port;
     let listener = TcpListener::bind(format!("127.0.0.1:{port}")).await?;
     let mut store = KVStore::new();
-    let mut stream = RedisStream::new();
 
     let kv_tx = store.tx.clone();
     tokio::spawn(async move { store.process().await });
 
-    let stream_tx = stream.tx.clone();
-    tokio::spawn(async move { stream.process().await });
-
     loop {
         let (socket, _) = listener.accept().await?;
         let kv_tx = kv_tx.clone();
-        let stream_tx = stream_tx.clone();
         tokio::spawn(async move {
-            handle_connection(socket, kv_tx, stream_tx)
+            handle_connection(socket, kv_tx)
                 .await
                 .expect("Connection is handled correctly");
         });

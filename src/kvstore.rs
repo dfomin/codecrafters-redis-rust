@@ -13,6 +13,7 @@ use tokio::{
 
 use crate::{
     redis_list::RedisList,
+    redis_stream::{RedisStream, StreamEntry, StreamId, StreamIdState},
     redis_string::RedisString,
     redis_types::RedisType,
     request::{Request, RequestType},
@@ -145,6 +146,22 @@ impl KVStore {
                 } else {
                     ProcessResult::Blpop(key, timeout)
                 }
+            }
+            Request::Type(key) => {
+                ProcessResult::NonBlocking(RespType::simple(self.redis_type(&key)))
+            }
+            Request::Xadd(key, id_state, values) => match self.xadd(&key, id_state, &values) {
+                Ok(id) => {
+                    new_queue_key = Some(key.clone());
+                    ProcessResult::NonBlocking(RespType::bulk(id.to_string()))
+                }
+                Err(message) => ProcessResult::NonBlocking(RespType::error(&message)),
+            },
+            Request::Xrange(key, start, end) => {
+                let values = self.xrange(&key, start, end);
+                ProcessResult::NonBlocking(RespType::array(
+                    values.into_iter().map(Into::into).collect(),
+                ))
             }
             Request::Incr(key) => {
                 if let Some(value) = self.incr(&key) {
@@ -347,6 +364,73 @@ impl KVStore {
             list.lpop_many(count)
         } else {
             Vec::new()
+        }
+    }
+
+    fn redis_type(&mut self, key: &str) -> &str {
+        match self.store.get(key) {
+            Some(KVStoreData {
+                expire: Some(expire),
+                ..
+            }) if *expire < SystemTime::now() => {
+                self.store.remove(key);
+                "none"
+            }
+            Some(KVStoreData {
+                data: RedisType::String(_),
+                ..
+            }) => "string",
+            Some(KVStoreData {
+                data: RedisType::List(_),
+                ..
+            }) => "list",
+            Some(KVStoreData {
+                data: RedisType::Stream(_),
+                ..
+            }) => "stream",
+            _ => "none",
+        }
+    }
+
+    fn xadd(
+        &mut self,
+        key: &str,
+        id_state: StreamIdState,
+        values: &[(String, String)],
+    ) -> Result<StreamId, String> {
+        match self.store.get_mut(key) {
+            Some(KVStoreData {
+                data: RedisType::Stream(stream),
+                ..
+            }) => stream.xadd(id_state, values),
+            None => {
+                let mut stream = RedisStream::default();
+                let result = stream.xadd(id_state, values);
+                self.store.insert(
+                    key.to_string(),
+                    KVStoreData {
+                        data: RedisType::Stream(stream),
+                        expire: None,
+                    },
+                );
+                result
+            }
+            _ => Err("XADD can be applied only for streams".to_string()),
+        }
+    }
+
+    fn xrange(
+        &mut self,
+        key: &str,
+        start: Option<StreamId>,
+        end: Option<StreamId>,
+    ) -> &[StreamEntry] {
+        match self.store.get(key) {
+            Some(KVStoreData {
+                data: RedisType::Stream(stream),
+                ..
+            }) => stream.xrange(start, end),
+            _ => &[],
         }
     }
 
