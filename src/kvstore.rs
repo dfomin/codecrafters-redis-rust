@@ -13,7 +13,9 @@ use tokio::{
 
 use crate::{
     redis_list::RedisList,
-    redis_stream::{RedisStream, StreamEntry, StreamId, StreamIdState},
+    redis_stream::{
+        RedisStream, StreamEntry, StreamId, StreamIdState, StreamIdWrapper, StreamWaiter,
+    },
     redis_string::RedisString,
     redis_types::RedisType,
     request::{Request, RequestType},
@@ -23,6 +25,7 @@ use crate::{
 enum ProcessResult {
     NonBlocking(RespType),
     Blpop(String, Option<f64>),
+    Xread(Vec<(String, StreamId)>, u64),
 }
 
 pub struct KVStoreData {
@@ -33,6 +36,7 @@ pub struct KVStoreData {
 pub struct KVStore {
     store: HashMap<String, KVStoreData>,
     blpop_queue: HashMap<String, VecDeque<oneshot::Sender<String>>>,
+    stream_queue: VecDeque<StreamWaiter>,
     pub tx: mpsc::Sender<(RequestType, oneshot::Sender<RespType>)>,
     rx: mpsc::Receiver<(RequestType, oneshot::Sender<RespType>)>,
 }
@@ -43,6 +47,7 @@ impl KVStore {
         Self {
             store: HashMap::new(),
             blpop_queue: HashMap::new(),
+            stream_queue: VecDeque::new(),
             tx,
             rx,
         }
@@ -52,22 +57,28 @@ impl KVStore {
         while let Some((request_type, sender)) = self.rx.recv().await {
             match request_type {
                 RequestType::Single(request) => {
-                    let (response, key) = self.process_single_request(request);
+                    let (response, key, new_streams) = self.process_single_request(request);
                     match response {
                         ProcessResult::NonBlocking(response) => sender.send(response).ok().unwrap(),
                         ProcessResult::Blpop(key, timeout) => {
                             self.create_blpop_channel(sender, key, timeout);
                         }
+                        ProcessResult::Xread(pairs, timeout) => {
+                            self.create_stream_channel(sender, &pairs, timeout);
+                        }
                     }
                     if let Some(key) = key {
                         self.check_blocking_clients(&key);
+                    }
+                    if new_streams {
+                        self.check_stream_waiters();
                     }
                 }
                 RequestType::Transaction(requests) => {
                     let mut responses = Vec::new();
                     let mut keys = Vec::new();
                     for request in requests {
-                        let (response, key) = self.process_single_request(request);
+                        let (response, key, _) = self.process_single_request(request);
                         if let ProcessResult::NonBlocking(response) = response {
                             responses.push(response);
                         } else {
@@ -88,9 +99,12 @@ impl KVStore {
         }
     }
 
-    fn process_single_request(&mut self, request: Request) -> (ProcessResult, Option<String>) {
+    fn process_single_request(
+        &mut self,
+        request: Request,
+    ) -> (ProcessResult, Option<String>, bool) {
         match self.process_request(request) {
-            Ok((response, key)) => (response, key),
+            Ok((response, key, new_streams)) => (response, key, new_streams),
             Err(_) => panic!("Unexpected error"),
         }
     }
@@ -98,8 +112,9 @@ impl KVStore {
     fn process_request(
         &mut self,
         request: Request,
-    ) -> Result<(ProcessResult, Option<String>), RespType> {
+    ) -> Result<(ProcessResult, Option<String>, bool), RespType> {
         let mut new_queue_key: Option<String> = None;
+        let mut new_streams = false;
         let response = match request {
             Request::Set(key, value, expire) => {
                 self.set(&key, &value, expire);
@@ -152,7 +167,7 @@ impl KVStore {
             }
             Request::Xadd(key, id_state, values) => match self.xadd(&key, id_state, &values) {
                 Ok(id) => {
-                    new_queue_key = Some(key.clone());
+                    new_streams = true;
                     ProcessResult::NonBlocking(RespType::bulk(id.to_string()))
                 }
                 Err(message) => ProcessResult::NonBlocking(RespType::error(&message)),
@@ -162,6 +177,17 @@ impl KVStore {
                 ProcessResult::NonBlocking(RespType::array(
                     values.into_iter().map(Into::into).collect(),
                 ))
+            }
+            Request::Xread(pairs, timeout) => {
+                let parsed_pairs = self.parse_xread(&pairs);
+                if let Some(timeout) = timeout {
+                    ProcessResult::Xread(parsed_pairs, timeout)
+                } else {
+                    let result = self.xread(&parsed_pairs);
+                    ProcessResult::NonBlocking(RespType::Array(
+                        result.map_or(Array(None), |x| x.into()),
+                    ))
+                }
             }
             Request::Incr(key) => {
                 if let Some(value) = self.incr(&key) {
@@ -175,7 +201,7 @@ impl KVStore {
             _ => panic!("Unexpected request for kvstore {:?}", request),
         };
 
-        Ok((response, new_queue_key))
+        Ok((response, new_queue_key, new_streams))
     }
 
     fn create_blpop_channel(
@@ -244,6 +270,75 @@ impl KVStore {
                 break;
             }
         }
+    }
+
+    fn create_stream_channel(
+        &mut self,
+        sender: Sender<RespType>,
+        pairs: &Vec<(String, StreamId)>,
+        timeout: u64,
+    ) {
+        let (queue_tx, queue_rx) = oneshot::channel();
+
+        self.stream_queue.push_back(StreamWaiter {
+            tx: queue_tx,
+            streams: pairs.clone(),
+        });
+
+        tokio::spawn(async move {
+            if timeout > 0 {
+                match time::timeout(Duration::from_millis(timeout), queue_rx).await {
+                    Ok(Ok(result)) => {
+                        sender.send(RespType::Array(result.into()))?;
+                    }
+                    _ => {
+                        sender.send(RespType::Array(Array(None)))?;
+                    }
+                }
+            } else {
+                let result = queue_rx.await.unwrap();
+                sender.send(RespType::Array(result.into()))?;
+            }
+            Ok::<(), RespType>(())
+        });
+    }
+
+    fn check_stream_waiters(&mut self) {
+        let mut new_waiters = VecDeque::new();
+
+        while let Some(waiter) = self.stream_queue.pop_front() {
+            if let Some(result) = self.xread(&waiter.streams) {
+                _ = waiter.tx.send(result);
+            } else {
+                new_waiters.push_back(waiter);
+            }
+        }
+        self.stream_queue = new_waiters;
+    }
+
+    fn parse_xread(&self, pairs: &Vec<(String, StreamIdWrapper)>) -> Vec<(String, StreamId)> {
+        let mut parsed_pairs = Vec::new();
+        for pair in pairs {
+            let key = &pair.0;
+            let start = pair.1;
+            if let Some(KVStoreData {
+                data: RedisType::Stream(stream),
+                ..
+            }) = self.store.get(key)
+            {
+                let start_id = if let StreamIdWrapper::Defined(start_id) = start {
+                    start_id
+                } else {
+                    if let Some(last) = stream.data.last() {
+                        last.id
+                    } else {
+                        StreamId::default()
+                    }
+                };
+                parsed_pairs.push((key.clone(), start_id));
+            }
+        }
+        parsed_pairs
     }
 
     fn set(&mut self, key: &str, value: &str, expire: Option<SystemTime>) {
@@ -431,6 +526,38 @@ impl KVStore {
                 ..
             }) => stream.xrange(start, end),
             _ => &[],
+        }
+    }
+
+    fn xread(&self, pairs: &[(String, StreamId)]) -> Option<Vec<(String, Vec<StreamEntry>)>> {
+        let mut result: Vec<(String, Vec<StreamEntry>)> = Vec::new();
+        let mut non_empty = false;
+        for pair in pairs {
+            let key = &pair.0;
+            let start = pair.1;
+            let mut stream_result = Vec::new();
+            if let Some(KVStoreData {
+                data: RedisType::Stream(stream),
+                ..
+            }) = self.store.get(key)
+            {
+                for i in 0..stream.data.len() {
+                    if stream.data[i].id > start {
+                        let entry = StreamEntry {
+                            id: stream.data[i].id,
+                            values: stream.data[i].values.iter().cloned().collect(),
+                        };
+                        stream_result.push(entry);
+                        non_empty = true;
+                    }
+                }
+            }
+            result.push((key.to_string(), stream_result));
+        }
+        if non_empty {
+            Some(result)
+        } else {
+            None
         }
     }
 

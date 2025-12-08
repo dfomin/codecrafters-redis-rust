@@ -99,82 +99,17 @@ impl StreamIdWrapper {
     }
 }
 
-struct StreamWaiter {
-    tx: Sender<Vec<(String, Vec<StreamEntry>)>>,
-    streams: Vec<(String, StreamId)>,
+pub struct StreamWaiter {
+    pub tx: Sender<Vec<(String, Vec<StreamEntry>)>>,
+    pub streams: Vec<(String, StreamId)>,
 }
 
 #[derive(Default)]
 pub struct RedisStream {
-    data: Vec<StreamEntry>,
+    pub data: Vec<StreamEntry>,
 }
 
 impl RedisStream {
-    // pub async fn process(&mut self) {
-    //     while let Some((request, sender)) = self.rx.recv().await {
-    //         match self.process_request(request, sender).await {
-    //             Ok(true) => self.check_stream_waiters(),
-    //             Err(_) => panic!("Unexpected error"),
-    //             _ => (),
-    //         }
-    //     }
-    // }
-
-    // async fn process_request(
-    //     &mut self,
-    //     request: Request,
-    //     sender: Sender<RespType>,
-    // ) -> Result<bool, RespType> {
-    //     match request {
-    //         Request::Xread(pairs, timeout) => {
-    //             let parsed_pairs = self.parse_xread(&pairs);
-    //             if let Some(timeout) = timeout {
-    //                 let (queue_tx, queue_rx) = oneshot::channel();
-
-    //                 self.stream_queue.push_back(StreamWaiter {
-    //                     tx: queue_tx,
-    //                     streams: parsed_pairs.clone(),
-    //                 });
-
-    //                 tokio::spawn(async move {
-    //                     if timeout > 0 {
-    //                         match time::timeout(Duration::from_millis(timeout), queue_rx).await {
-    //                             Ok(Ok(result)) => {
-    //                                 sender.send(RespType::Array(result.into()))?;
-    //                             }
-    //                             _ => {
-    //                                 sender.send(RespType::Array(Array(None)))?;
-    //                             }
-    //                         }
-    //                     } else {
-    //                         let result = queue_rx.await.unwrap();
-    //                         sender.send(RespType::Array(result.into()))?;
-    //                     }
-    //                     Ok::<(), RespType>(())
-    //                 });
-    //             } else {
-    //                 let result = self.xread(&parsed_pairs);
-    //                 sender.send(RespType::Array(result.map_or(Array(None), |x| x.into())))?;
-    //             }
-    //             Ok(false)
-    //         }
-    //         _ => panic!("Unexpected request for streams {:?}", request),
-    //     }
-    // }
-
-    // fn check_stream_waiters(&mut self) {
-    //     let mut new_waiters = VecDeque::new();
-
-    //     while let Some(waiter) = self.stream_queue.pop_front() {
-    //         if let Some(result) = self.xread(&waiter.streams) {
-    //             _ = waiter.tx.send(result);
-    //         } else {
-    //             new_waiters.push_back(waiter);
-    //         }
-    //     }
-    //     self.stream_queue = new_waiters;
-    // }
-
     fn stream_id(id_state: StreamIdState, last: Option<&StreamEntry>) -> Result<StreamId, String> {
         let default_stream_id = StreamId::default();
         match (id_state, last) {
@@ -273,53 +208,4 @@ impl RedisStream {
             (Some(start_index), Some(end_index)) => &self.data[start_index..end_index],
         }
     }
-
-    // fn parse_xread(&self, pairs: &Vec<(String, StreamIdWrapper)>) -> Vec<(String, StreamId)> {
-    //     let mut parsed_pairs = Vec::new();
-    //     for pair in pairs {
-    //         let key = &pair.0;
-    //         let start = pair.1;
-    //         if let Some(stream) = self.streams.get(key) {
-    //             let start_id = if let StreamIdWrapper::Defined(start_id) = start {
-    //                 start_id
-    //             } else {
-    //                 if let Some(last) = stream.last() {
-    //                     last.id
-    //                 } else {
-    //                     StreamId::default()
-    //                 }
-    //             };
-    //             parsed_pairs.push((key.clone(), start_id));
-    //         }
-    //     }
-    //     parsed_pairs
-    // }
-
-    // fn xread(&self, pairs: &[(String, StreamId)]) -> Option<Vec<(String, Vec<StreamEntry>)>> {
-    //     let mut result: Vec<(String, Vec<StreamEntry>)> = Vec::new();
-    //     let mut non_empty = false;
-    //     for pair in pairs {
-    //         let key = &pair.0;
-    //         let start = pair.1;
-    //         let mut stream_result = Vec::new();
-    //         if let Some(stream) = self.streams.get(key) {
-    //             for i in 0..stream.len() {
-    //                 if stream[i].id > start {
-    //                     let entry = StreamEntry {
-    //                         id: stream[i].id,
-    //                         values: stream[i].values.iter().cloned().collect(),
-    //                     };
-    //                     stream_result.push(entry);
-    //                     non_empty = true;
-    //                 }
-    //             }
-    //         }
-    //         result.push((key.to_string(), stream_result));
-    //     }
-    //     if non_empty {
-    //         Some(result)
-    //     } else {
-    //         None
-    //     }
-    // }
 }

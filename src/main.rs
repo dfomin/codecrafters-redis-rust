@@ -52,6 +52,7 @@ async fn process_request(
         | Request::Blpop(_, _)
         | Request::Xadd(_, _, _)
         | Request::Xrange(_, _, _)
+        | Request::Xread(_, _)
         | Request::Incr(_) => kv_tx.send((RequestType::Single(request), sender)).await?,
         Request::Multi => {
             *transaction_context = Some(Vec::new());
@@ -79,9 +80,6 @@ async fn process_request(
                 .send((RequestType::Single(Request::Type(key.clone())), tx))
                 .await?;
             send_and_check(sender, rx.await?)?;
-        }
-        Request::Xread(_, _) => {
-            // stream_tx.send((request, sender)).await?
         }
     }
     Ok(())
