@@ -29,6 +29,7 @@ pub enum Request {
     Discard,
     Info,
     Replconf,
+    Psync,
 }
 
 pub enum RequestType {
@@ -175,6 +176,8 @@ impl Request {
                     return Ok(Request::Info);
                 } else if array.len() == 1 && array[0].to_lowercase() == "replconf" {
                     return Ok(Request::Replconf);
+                } else if array.len() == 1 && array[0].to_lowercase() == "psync" {
+                    return Ok(Request::Psync);
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));

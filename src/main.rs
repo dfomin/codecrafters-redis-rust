@@ -90,6 +90,10 @@ async fn process_request(
             }
         }
         Request::Replconf => send_and_check(sender, RespType::simple("OK"))?,
+        Request::Psync => send_and_check(
+            sender,
+            RespType::simple("FULLRESYNC 8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb 0"),
+        )?,
     }
     Ok(())
 }
@@ -160,6 +164,13 @@ async fn connect_to_master(master: &str, port: u64) -> Result<()> {
     .write_to(&mut stream)
     .await?;
     receive_response(&mut stream, b"+OK\r\n").await?;
+    RespType::array(vec![
+        RespType::bulk("PSYNC"),
+        RespType::bulk("?"),
+        RespType::bulk("-1"),
+    ])
+    .write_to(&mut stream)
+    .await?;
     Ok(())
 }
 
