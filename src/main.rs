@@ -81,6 +81,7 @@ async fn process_request(
                 .await?;
             send_and_check(sender, rx.await?)?;
         }
+        Request::Info => send_and_check(sender, RespType::bulk("role:master"))?,
     }
     Ok(())
 }
