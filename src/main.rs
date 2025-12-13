@@ -89,6 +89,7 @@ async fn process_request(
                 send_and_check(sender, RespType::bulk("role:master\nmaster_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb\nmaster_repl_offset:0"))?
             }
         }
+        Request::Replconf => send_and_check(sender, RespType::simple("OK"))?,
     }
     Ok(())
 }
@@ -121,11 +122,44 @@ async fn handle_connection(
     }
 }
 
-async fn connect_to_master(master: &str) -> Result<()> {
+async fn receive_response(stream: &mut TcpStream, expected: &[u8]) -> Result<()> {
+    let mut buffer = [0u8; 1024];
+    let size = stream.read(&mut buffer).await?;
+    if size == 0 {
+        return Err(anyhow!("Master closed connection"));
+    }
+    let data = buffer[..size].to_vec();
+    if data != expected {
+        return Err(anyhow!(format!(
+            "Unexpected response from master: {:?}",
+            data
+        )));
+    }
+    Ok(())
+}
+
+async fn connect_to_master(master: &str, port: u64) -> Result<()> {
     let mut stream = TcpStream::connect(master).await?;
     RespType::array(vec![RespType::bulk("PING")])
         .write_to(&mut stream)
         .await?;
+    receive_response(&mut stream, b"+PONG\r\n").await?;
+    RespType::array(vec![
+        RespType::bulk("REPLCONF"),
+        RespType::bulk("listening-port"),
+        RespType::bulk(port.to_string()),
+    ])
+    .write_to(&mut stream)
+    .await?;
+    receive_response(&mut stream, b"+OK\r\n").await?;
+    RespType::array(vec![
+        RespType::bulk("REPLCONF"),
+        RespType::bulk("capa"),
+        RespType::bulk("psync2"),
+    ])
+    .write_to(&mut stream)
+    .await?;
+    receive_response(&mut stream, b"+OK\r\n").await?;
     Ok(())
 }
 
@@ -148,7 +182,7 @@ async fn main() -> Result<()> {
     let mut store = KVStore::new();
 
     if let Some(master) = master {
-        connect_to_master(&master).await?;
+        connect_to_master(&master, port).await?;
     }
 
     let kv_tx = store.tx.clone();

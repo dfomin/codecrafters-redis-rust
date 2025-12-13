@@ -28,6 +28,7 @@ pub enum Request {
     Exec,
     Discard,
     Info,
+    Replconf,
 }
 
 pub enum RequestType {
@@ -172,6 +173,8 @@ impl Request {
                     && array[1].to_lowercase() == "replication"
                 {
                     return Ok(Request::Info);
+                } else if array.len() == 1 && array[0].to_lowercase() == "replconf" {
+                    return Ok(Request::Replconf);
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));
