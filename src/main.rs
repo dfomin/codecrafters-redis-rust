@@ -84,9 +84,9 @@ async fn process_request(
         }
         Request::Info => {
             if replica {
-                send_and_check(sender, RespType::bulk("role:slave"))?
+                send_and_check(sender, RespType::bulk("role:slave\nmaster_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb\nmaster_repl_offset:0"))?
             } else {
-                send_and_check(sender, RespType::bulk("role:master"))?
+                send_and_check(sender, RespType::bulk("role:master\nmaster_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb\nmaster_repl_offset:0"))?
             }
         }
     }
