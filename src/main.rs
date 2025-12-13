@@ -9,7 +9,7 @@ mod resp_types;
 use anyhow::{anyhow, Result};
 use clap::Parser;
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::{mpsc, oneshot},
 };
@@ -121,6 +121,14 @@ async fn handle_connection(
     }
 }
 
+async fn connect_to_master(master: &str) -> Result<()> {
+    let mut stream = TcpStream::connect(master).await?;
+    RespType::array(vec![RespType::bulk("PING")])
+        .write_to(&mut stream)
+        .await?;
+    Ok(())
+}
+
 #[derive(Parser, Debug)]
 struct Args {
     #[arg(short, long, default_value_t = 6379)]
@@ -134,9 +142,14 @@ struct Args {
 async fn main() -> Result<()> {
     let args = Args::parse();
     let port = args.port;
-    let replica = args.replicaof.is_some();
+    let master = args.replicaof.map(|s| s.replace(" ", ":"));
+    let replica = master.is_some();
     let listener = TcpListener::bind(format!("127.0.0.1:{port}")).await?;
     let mut store = KVStore::new();
+
+    if let Some(master) = master {
+        connect_to_master(&master).await?;
+    }
 
     let kv_tx = store.tx.clone();
     tokio::spawn(async move { store.process().await });
