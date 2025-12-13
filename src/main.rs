@@ -5,20 +5,23 @@ mod redis_string;
 mod redis_types;
 mod request;
 mod resp_types;
+mod response;
+
+use std::fs;
 
 use anyhow::{anyhow, Result};
 use clap::Parser;
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::{mpsc, oneshot},
 };
 
 use request::Request;
 
-use crate::{kvstore::KVStore, request::RequestType, resp_types::RespType};
+use crate::{kvstore::KVStore, request::RequestType, resp_types::RespType, response::Message};
 
-fn send_and_check(sender: oneshot::Sender<RespType>, response: RespType) -> Result<()> {
+fn send_and_check(sender: oneshot::Sender<Message>, response: Message) -> Result<()> {
     sender
         .send(response)
         .map_err(|_| anyhow!("Can't send response"))?;
@@ -27,22 +30,22 @@ fn send_and_check(sender: oneshot::Sender<RespType>, response: RespType) -> Resu
 
 async fn process_request(
     request: Request,
-    sender: oneshot::Sender<RespType>,
-    kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<RespType>)>,
+    sender: oneshot::Sender<Message>,
+    kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
     transaction_context: &mut Option<Vec<Request>>,
     replica: bool,
 ) -> Result<()> {
     if let Some(requests) = transaction_context {
         if !matches!(request, Request::Exec) && !matches!(request, Request::Discard) {
             requests.push(request);
-            send_and_check(sender, RespType::simple("QUEUED"))?;
+            send_and_check(sender, Message::Resp(RespType::simple("QUEUED")))?;
             return Ok(());
         }
     }
 
     match request {
-        Request::Ping => send_and_check(sender, RespType::simple("PONG"))?,
-        Request::Echo(echo) => send_and_check(sender, RespType::bulk(echo))?,
+        Request::Ping => send_and_check(sender, Message::Resp(RespType::simple("PONG")))?,
+        Request::Echo(echo) => send_and_check(sender, Message::Resp(RespType::bulk(echo)))?,
         Request::Set(_, _, _)
         | Request::Get(_)
         | Request::Rpush(_, _)
@@ -57,7 +60,7 @@ async fn process_request(
         | Request::Incr(_) => kv_tx.send((RequestType::Single(request), sender)).await?,
         Request::Multi => {
             *transaction_context = Some(Vec::new());
-            send_and_check(sender, RespType::simple("OK"))?
+            send_and_check(sender, Message::Resp(RespType::simple("OK")))?
         }
         Request::Exec => {
             if let Some(requests) = transaction_context.take() {
@@ -65,14 +68,14 @@ async fn process_request(
                     .send((RequestType::Transaction(requests), sender))
                     .await?
             } else {
-                send_and_check(sender, RespType::error("EXEC without MULTI"))?
+                send_and_check(sender, RespType::error("EXEC without MULTI").into())?
             }
         }
         Request::Discard => {
             if let Some(_) = transaction_context.take() {
-                send_and_check(sender, RespType::simple("OK"))?
+                send_and_check(sender, RespType::simple("OK").into())?
             } else {
-                send_and_check(sender, RespType::error("DISCARD without MULTI"))?
+                send_and_check(sender, RespType::error("DISCARD without MULTI").into())?
             }
         }
         Request::Type(key) => {
@@ -84,23 +87,46 @@ async fn process_request(
         }
         Request::Info => {
             if replica {
-                send_and_check(sender, RespType::bulk("role:slave\nmaster_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb\nmaster_repl_offset:0"))?
+                send_and_check(sender, RespType::bulk("role:slave\nmaster_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb\nmaster_repl_offset:0").into())?
             } else {
-                send_and_check(sender, RespType::bulk("role:master\nmaster_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb\nmaster_repl_offset:0"))?
+                send_and_check(sender, RespType::bulk("role:master\nmaster_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb\nmaster_repl_offset:0").into())?
             }
         }
-        Request::Replconf => send_and_check(sender, RespType::simple("OK"))?,
-        Request::Psync => send_and_check(
-            sender,
-            RespType::simple("FULLRESYNC 8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb 0"),
-        )?,
+        Request::Replconf => send_and_check(sender, RespType::simple("OK").into())?,
+        Request::Psync => {
+            let rdb = fs::read("empty.rdb")?;
+            let mut content = Vec::new();
+            content.extend_from_slice(format!("${}\r\n", rdb.len()).as_bytes());
+            content.extend_from_slice(rdb.as_slice());
+            send_and_check(
+                sender,
+                Message::Raw(
+                    RespType::simple("FULLRESYNC 8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb 0"),
+                    content,
+                ),
+            )?
+        }
     }
     Ok(())
 }
 
+async fn write_response(socket: &mut TcpStream, message: Message) -> Result<()> {
+    match message {
+        Message::Resp(response) => {
+            response.write_to(socket).await?;
+            Ok(())
+        }
+        Message::Raw(response, content) => {
+            response.write_to(socket).await?;
+            socket.write(&content).await?;
+            Ok(())
+        }
+    }
+}
+
 async fn handle_connection(
     mut socket: TcpStream,
-    kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<RespType>)>,
+    kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
     replica: bool,
 ) -> Result<()> {
     let mut transaction_context: Option<Vec<Request>> = None;
@@ -121,8 +147,7 @@ async fn handle_connection(
             replica,
         )
         .await?;
-        let response = rx_client.await?;
-        response.write_to(&mut socket).await?;
+        write_response(&mut socket, rx_client.await?).await?
     }
 }
 

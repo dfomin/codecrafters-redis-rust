@@ -20,6 +20,7 @@ use crate::{
     redis_types::RedisType,
     request::{Request, RequestType},
     resp_types::{Array, BulkString, RespType},
+    response::Message,
 };
 
 enum ProcessResult {
@@ -37,8 +38,8 @@ pub struct KVStore {
     store: HashMap<String, KVStoreData>,
     blpop_queue: HashMap<String, VecDeque<oneshot::Sender<String>>>,
     stream_queue: VecDeque<StreamWaiter>,
-    pub tx: mpsc::Sender<(RequestType, oneshot::Sender<RespType>)>,
-    rx: mpsc::Receiver<(RequestType, oneshot::Sender<RespType>)>,
+    pub tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
+    rx: mpsc::Receiver<(RequestType, oneshot::Sender<Message>)>,
 }
 
 impl KVStore {
@@ -59,7 +60,9 @@ impl KVStore {
                 RequestType::Single(request) => {
                     let (response, key, new_streams) = self.process_single_request(request);
                     match response {
-                        ProcessResult::NonBlocking(response) => sender.send(response).ok().unwrap(),
+                        ProcessResult::NonBlocking(response) => {
+                            sender.send(response.into()).ok().unwrap()
+                        }
                         ProcessResult::Blpop(key, timeout) => {
                             self.create_blpop_channel(sender, key, timeout);
                         }
@@ -89,7 +92,7 @@ impl KVStore {
                         }
                     }
                     sender
-                        .send(RespType::array(responses))
+                        .send(RespType::array(responses).into())
                         .expect("Send shouldn't fail");
                     for key in keys {
                         self.check_blocking_clients(&key);
@@ -112,7 +115,7 @@ impl KVStore {
     fn process_request(
         &mut self,
         request: Request,
-    ) -> Result<(ProcessResult, Option<String>, bool), RespType> {
+    ) -> Result<(ProcessResult, Option<String>, bool), Message> {
         let mut new_queue_key: Option<String> = None;
         let mut new_streams = false;
         let response = match request {
@@ -204,12 +207,7 @@ impl KVStore {
         Ok((response, new_queue_key, new_streams))
     }
 
-    fn create_blpop_channel(
-        &mut self,
-        sender: Sender<RespType>,
-        key: String,
-        timeout: Option<f64>,
-    ) {
+    fn create_blpop_channel(&mut self, sender: Sender<Message>, key: String, timeout: Option<f64>) {
         let (blpop_tx, blpop_rx) = oneshot::channel();
 
         self.blpop_queue
@@ -225,20 +223,20 @@ impl KVStore {
                     Ok(Ok(element)) => {
                         let bulk_key = RespType::bulk(key);
                         let bulk_value = RespType::bulk(element);
-                        _ = sender.send(RespType::array(vec![bulk_key, bulk_value]));
+                        _ = sender.send(RespType::array(vec![bulk_key, bulk_value]).into());
                     }
                     Err(_) => {
-                        _ = sender.send(RespType::Array(Array(None)));
+                        _ = sender.send(RespType::Array(Array(None)).into());
                     }
                     _ => {
-                        _ = sender.send(RespType::Array(Array(None)));
+                        _ = sender.send(RespType::Array(Array(None)).into());
                     }
                 }
             } else {
                 if let Ok(element) = blpop_rx.await {
                     let bulk_key = RespType::bulk(key);
                     let bulk_value = RespType::bulk(element);
-                    _ = sender.send(RespType::array(vec![bulk_key, bulk_value]));
+                    _ = sender.send(RespType::array(vec![bulk_key, bulk_value]).into());
                 }
             }
         });
@@ -274,7 +272,7 @@ impl KVStore {
 
     fn create_stream_channel(
         &mut self,
-        sender: Sender<RespType>,
+        sender: Sender<Message>,
         pairs: &Vec<(String, StreamId)>,
         timeout: u64,
     ) {
@@ -289,17 +287,17 @@ impl KVStore {
             if timeout > 0 {
                 match time::timeout(Duration::from_millis(timeout), queue_rx).await {
                     Ok(Ok(result)) => {
-                        sender.send(RespType::Array(result.into()))?;
+                        sender.send(RespType::Array(result.into()).into())?;
                     }
                     _ => {
-                        sender.send(RespType::Array(Array(None)))?;
+                        sender.send(RespType::Array(Array(None)).into())?;
                     }
                 }
             } else {
                 let result = queue_rx.await.unwrap();
-                sender.send(RespType::Array(result.into()))?;
+                sender.send(RespType::Array(result.into()).into())?;
             }
-            Ok::<(), RespType>(())
+            Ok::<(), Message>(())
         });
     }
 
