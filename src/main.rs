@@ -9,7 +9,7 @@ mod resp_types;
 use anyhow::{anyhow, Result};
 use clap::Parser;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncReadExt,
     net::{TcpListener, TcpStream},
     sync::{mpsc, oneshot},
 };

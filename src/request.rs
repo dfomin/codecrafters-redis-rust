@@ -174,9 +174,9 @@ impl Request {
                     && array[1].to_lowercase() == "replication"
                 {
                     return Ok(Request::Info);
-                } else if array.len() == 1 && array[0].to_lowercase() == "replconf" {
+                } else if array.len() == 3 && array[0].to_lowercase() == "replconf" {
                     return Ok(Request::Replconf);
-                } else if array.len() == 1 && array[0].to_lowercase() == "psync" {
+                } else if array.len() == 3 && array[0].to_lowercase() == "psync" {
                     return Ok(Request::Psync);
                 } else {
                     let payload = std::str::from_utf8(&data)?;
