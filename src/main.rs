@@ -30,6 +30,7 @@ async fn process_request(
     sender: oneshot::Sender<RespType>,
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<RespType>)>,
     transaction_context: &mut Option<Vec<Request>>,
+    replica: bool,
 ) -> Result<()> {
     if let Some(requests) = transaction_context {
         if !matches!(request, Request::Exec) && !matches!(request, Request::Discard) {
@@ -81,7 +82,13 @@ async fn process_request(
                 .await?;
             send_and_check(sender, rx.await?)?;
         }
-        Request::Info => send_and_check(sender, RespType::bulk("role:master"))?,
+        Request::Info => {
+            if replica {
+                send_and_check(sender, RespType::bulk("role:slave"))?
+            } else {
+                send_and_check(sender, RespType::bulk("role:master"))?
+            }
+        }
     }
     Ok(())
 }
@@ -89,6 +96,7 @@ async fn process_request(
 async fn handle_connection(
     mut socket: TcpStream,
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<RespType>)>,
+    replica: bool,
 ) -> Result<()> {
     let mut transaction_context: Option<Vec<Request>> = None;
     loop {
@@ -100,7 +108,14 @@ async fn handle_connection(
         let (tx_client, rx_client) = oneshot::channel();
         let data = buffer[..size].to_vec();
         let request = Request::parse(&data)?;
-        process_request(request, tx_client, kv_tx.clone(), &mut transaction_context).await?;
+        process_request(
+            request,
+            tx_client,
+            kv_tx.clone(),
+            &mut transaction_context,
+            replica,
+        )
+        .await?;
         let response = rx_client.await?;
         response.write_to(&mut socket).await?;
     }
@@ -110,12 +125,16 @@ async fn handle_connection(
 struct Args {
     #[arg(short, long, default_value_t = 6379)]
     port: u64,
+
+    #[arg(short, long)]
+    replicaof: Option<String>,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
     let port = args.port;
+    let replica = args.replicaof.is_some();
     let listener = TcpListener::bind(format!("127.0.0.1:{port}")).await?;
     let mut store = KVStore::new();
 
@@ -126,7 +145,7 @@ async fn main() -> Result<()> {
         let (socket, _) = listener.accept().await?;
         let kv_tx = kv_tx.clone();
         tokio::spawn(async move {
-            handle_connection(socket, kv_tx)
+            handle_connection(socket, kv_tx, replica)
                 .await
                 .expect("Connection is handled correctly");
         });
