@@ -38,61 +38,91 @@ pub enum RequestType {
 }
 
 impl Request {
-    pub fn parse(data: &[u8]) -> Result<Request> {
+    pub fn parse(data: &[u8]) -> Result<(Request, Vec<u8>)> {
         let mut index = 0;
         while index < data.len() {
             if data[index] == b'*' {
                 let (array, new_index) = parse_array(data, index + 1)?;
+                let old_index = index;
                 index = new_index;
                 if array.len() == 1 && array[0].to_lowercase() == "ping" && index == data.len() {
-                    return Ok(Request::Ping);
+                    return Ok((Request::Ping, data[old_index..new_index].to_vec()));
                 } else if array.len() == 2
                     && array[0].to_lowercase() == "echo"
                     && index == data.len()
                 {
-                    return Ok(Request::Echo(array[1].clone()));
+                    return Ok((
+                        Request::Echo(array[1].clone()),
+                        data[old_index..new_index].to_vec(),
+                    ));
                 } else if array.len() == 3 && array[0].to_lowercase() == "set" {
-                    return Ok(Request::Set(array[1].clone(), array[2].clone(), None));
+                    return Ok((
+                        Request::Set(array[1].clone(), array[2].clone(), None),
+                        data[old_index..new_index].to_vec(),
+                    ));
                 } else if array.len() == 5
                     && array[0].to_lowercase() == "set"
                     && array[3].to_lowercase() == "px"
                 {
                     let ttl = array[4].parse()?;
                     let expire = SystemTime::now() + Duration::from_millis(ttl);
-                    return Ok(Request::Set(
-                        array[1].clone(),
-                        array[2].clone(),
-                        Some(expire),
+                    return Ok((
+                        Request::Set(array[1].clone(), array[2].clone(), Some(expire)),
+                        data[old_index..new_index].to_vec(),
                     ));
                 } else if array.len() == 2 && array[0].to_lowercase() == "get" {
-                    return Ok(Request::Get(array[1].clone()));
+                    return Ok((
+                        Request::Get(array[1].clone()),
+                        data[old_index..new_index].to_vec(),
+                    ));
                 } else if array.len() > 2 && array[0].to_lowercase() == "rpush" {
-                    return Ok(Request::Rpush(array[1].clone(), array[2..].to_vec()));
+                    return Ok((
+                        Request::Rpush(array[1].clone(), array[2..].to_vec()),
+                        data[old_index..new_index].to_vec(),
+                    ));
                 } else if array.len() > 2 && array[0].to_lowercase() == "lpush" {
-                    return Ok(Request::Lpush(array[1].clone(), array[2..].to_vec()));
+                    return Ok((
+                        Request::Lpush(array[1].clone(), array[2..].to_vec()),
+                        data[old_index..new_index].to_vec(),
+                    ));
                 } else if array.len() == 4 && array[0].to_lowercase() == "lrange" {
                     let key = array[1].clone();
                     let start = array[2].parse()?;
                     let end = array[3].parse()?;
-                    return Ok(Request::Lrange(key, start, end));
+                    return Ok((
+                        Request::Lrange(key, start, end),
+                        data[old_index..new_index].to_vec(),
+                    ));
                 } else if array.len() == 2 && array[0].to_lowercase() == "llen" {
-                    return Ok(Request::Llen(array[1].clone()));
+                    return Ok((
+                        Request::Llen(array[1].clone()),
+                        data[old_index..new_index].to_vec(),
+                    ));
                 } else if array.len() > 1 && array[0].to_lowercase() == "lpop" {
                     let count = if array.len() == 3 {
                         Some(array[2].parse()?)
                     } else {
                         None
                     };
-                    return Ok(Request::Lpop(array[1].clone(), count));
+                    return Ok((
+                        Request::Lpop(array[1].clone(), count),
+                        data[old_index..new_index].to_vec(),
+                    ));
                 } else if array.len() == 3 && array[0].to_lowercase() == "blpop" {
                     let timeout = if array[2] == "0" {
                         None
                     } else {
                         Some(array[2].parse()?)
                     };
-                    return Ok(Request::Blpop(array[1].clone(), timeout));
+                    return Ok((
+                        Request::Blpop(array[1].clone(), timeout),
+                        data[old_index..new_index].to_vec(),
+                    ));
                 } else if array.len() == 2 && array[0].to_lowercase() == "type" {
-                    return Ok(Request::Type(array[1].clone()));
+                    return Ok((
+                        Request::Type(array[1].clone()),
+                        data[old_index..new_index].to_vec(),
+                    ));
                 } else if array.len() > 4
                     && array[0].to_lowercase() == "xadd"
                     && array.len() % 2 == 1
@@ -102,7 +132,10 @@ impl Request {
                         .chunks(2)
                         .map(|slice| (slice[0].clone(), slice[1].clone()))
                         .collect();
-                    return Ok(Request::Xadd(array[1].clone(), id, pairs));
+                    return Ok((
+                        Request::Xadd(array[1].clone(), id, pairs),
+                        data[old_index..new_index].to_vec(),
+                    ));
                 } else if array.len() == 4 && array[0].to_lowercase() == "xrange" {
                     let start = if array[2] == "-" {
                         None
@@ -126,7 +159,10 @@ impl Request {
                             return Err(Error::msg("Wrong indices"));
                         }
                     };
-                    return Ok(Request::Xrange(array[1].clone(), start, end));
+                    return Ok((
+                        Request::Xrange(array[1].clone(), start, end),
+                        data[old_index..new_index].to_vec(),
+                    ));
                 } else if array.len() >= 4
                     && array.len() % 2 == 0
                     && array[0].to_lowercase() == "xread"
@@ -142,7 +178,10 @@ impl Request {
                             return Err(Error::msg(format!("Unexpected input '{}'", payload)));
                         }
                     }
-                    return Ok(Request::Xread(pairs, None));
+                    return Ok((
+                        Request::Xread(pairs, None),
+                        data[old_index..new_index].to_vec(),
+                    ));
                 } else if array.len() >= 4
                     && array.len() % 2 == 0
                     && array[0].to_lowercase() == "xread"
@@ -160,24 +199,30 @@ impl Request {
                             return Err(Error::msg(format!("Unexpected input '{}'", payload)));
                         }
                     }
-                    return Ok(Request::Xread(pairs, Some(timeout)));
+                    return Ok((
+                        Request::Xread(pairs, Some(timeout)),
+                        data[old_index..new_index].to_vec(),
+                    ));
                 } else if array.len() == 2 && array[0].to_lowercase() == "incr" {
-                    return Ok(Request::Incr(array[1].to_string()));
+                    return Ok((
+                        Request::Incr(array[1].to_string()),
+                        data[old_index..new_index].to_vec(),
+                    ));
                 } else if array.len() == 1 && array[0].to_lowercase() == "multi" {
-                    return Ok(Request::Multi);
+                    return Ok((Request::Multi, data[old_index..new_index].to_vec()));
                 } else if array.len() == 1 && array[0].to_lowercase() == "exec" {
-                    return Ok(Request::Exec);
+                    return Ok((Request::Exec, data[old_index..new_index].to_vec()));
                 } else if array.len() == 1 && array[0].to_lowercase() == "discard" {
-                    return Ok(Request::Discard);
+                    return Ok((Request::Discard, data[old_index..new_index].to_vec()));
                 } else if array.len() == 2
                     && array[0].to_lowercase() == "info"
                     && array[1].to_lowercase() == "replication"
                 {
-                    return Ok(Request::Info);
+                    return Ok((Request::Info, data[old_index..new_index].to_vec()));
                 } else if array.len() == 3 && array[0].to_lowercase() == "replconf" {
-                    return Ok(Request::Replconf);
+                    return Ok((Request::Replconf, data[old_index..new_index].to_vec()));
                 } else if array.len() == 3 && array[0].to_lowercase() == "psync" {
-                    return Ok(Request::Psync);
+                    return Ok((Request::Psync, data[old_index..new_index].to_vec()));
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));

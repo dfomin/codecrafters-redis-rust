@@ -14,7 +14,7 @@ use clap::Parser;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::{mpsc, oneshot},
+    sync::{broadcast, mpsc, oneshot},
 };
 
 use request::Request;
@@ -32,41 +32,65 @@ async fn process_request(
     request: Request,
     sender: oneshot::Sender<Message>,
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
-    transaction_context: &mut Option<Vec<Request>>,
+    transaction_context: &mut Option<Vec<(Request, Vec<u8>)>>,
     replica: bool,
-) -> Result<()> {
+    replica_tx: &broadcast::Sender<Vec<u8>>,
+    original_data: Vec<u8>,
+) -> Result<bool> {
     if let Some(requests) = transaction_context {
         if !matches!(request, Request::Exec) && !matches!(request, Request::Discard) {
-            requests.push(request);
-            send_and_check(sender, Message::Resp(RespType::simple("QUEUED")))?;
-            return Ok(());
+            requests.push((request, original_data));
+            send_and_check(sender, RespType::simple("QUEUED").into())?;
+            return Ok(false);
         }
     }
 
     match request {
-        Request::Ping => send_and_check(sender, Message::Resp(RespType::simple("PONG")))?,
-        Request::Echo(echo) => send_and_check(sender, Message::Resp(RespType::bulk(echo)))?,
-        Request::Set(_, _, _)
-        | Request::Get(_)
-        | Request::Rpush(_, _)
-        | Request::Lpush(_, _)
+        Request::Ping => send_and_check(sender, RespType::simple("PONG").into())?,
+        Request::Echo(echo) => send_and_check(sender, RespType::bulk(echo).into())?,
+        Request::Get(_)
         | Request::Lrange(_, _, _)
         | Request::Llen(_)
-        | Request::Lpop(_, _)
         | Request::Blpop(_, _)
-        | Request::Xadd(_, _, _)
         | Request::Xrange(_, _, _)
-        | Request::Xread(_, _)
-        | Request::Incr(_) => kv_tx.send((RequestType::Single(request), sender)).await?,
+        | Request::Xread(_, _) => kv_tx.send((RequestType::Single(request), sender)).await?,
+        Request::Set(_, _, _)
+        | Request::Rpush(_, _)
+        | Request::Lpush(_, _)
+        | Request::Lpop(_, _)
+        | Request::Xadd(_, _, _)
+        | Request::Incr(_) => {
+            let result = kv_tx.send((RequestType::Single(request), sender)).await?;
+            _ = replica_tx.send(original_data);
+            result
+        }
         Request::Multi => {
             *transaction_context = Some(Vec::new());
-            send_and_check(sender, Message::Resp(RespType::simple("OK")))?
+            send_and_check(sender, RespType::simple("OK").into())?
         }
         Request::Exec => {
             if let Some(requests) = transaction_context.take() {
+                let write_commands: Vec<_> = requests
+                    .iter()
+                    .map(|x| match x.0 {
+                        Request::Set(_, _, _)
+                        | Request::Rpush(_, _)
+                        | Request::Lpush(_, _)
+                        | Request::Lpop(_, _)
+                        | Request::Xadd(_, _, _)
+                        | Request::Incr(_) => true,
+                        _ => false,
+                    })
+                    .collect();
+                let (requests, data): (Vec<_>, Vec<_>) = requests.into_iter().unzip();
                 kv_tx
                     .send((RequestType::Transaction(requests), sender))
-                    .await?
+                    .await?;
+                for (d, is_write) in data.into_iter().zip(write_commands) {
+                    if is_write {
+                        _ = replica_tx.send(d);
+                    }
+                }
             } else {
                 send_and_check(sender, RespType::error("EXEC without MULTI").into())?
             }
@@ -104,10 +128,11 @@ async fn process_request(
                     RespType::simple("FULLRESYNC 8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb 0"),
                     content,
                 ),
-            )?
+            )?;
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 async fn write_response(socket: &mut TcpStream, message: Message) -> Result<()> {
@@ -128,26 +153,38 @@ async fn handle_connection(
     mut socket: TcpStream,
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
     replica: bool,
+    replica_tx: broadcast::Sender<Vec<u8>>,
 ) -> Result<()> {
-    let mut transaction_context: Option<Vec<Request>> = None;
+    let mut transaction_context: Option<Vec<(Request, Vec<u8>)>> = None;
+    let mut replica_rx: Option<broadcast::Receiver<Vec<u8>>> = None;
     loop {
-        let mut buffer = [0u8; 1024];
-        let size = socket.read(&mut buffer).await?;
-        if size == 0 {
-            return Ok(());
+        if let Some(replica_rx) = &mut replica_rx {
+            let data = replica_rx.recv().await?;
+            socket.write_all(&data).await?
+        } else {
+            let mut buffer = [0u8; 1024];
+            let size = socket.read(&mut buffer).await?;
+            if size == 0 {
+                return Ok(());
+            }
+            let (tx_client, rx_client) = oneshot::channel();
+            let data = buffer[..size].to_vec();
+            let (request, original_data) = Request::parse(&data)?;
+            let psync = process_request(
+                request,
+                tx_client,
+                kv_tx.clone(),
+                &mut transaction_context,
+                replica,
+                &replica_tx,
+                original_data,
+            )
+            .await?;
+            if psync {
+                replica_rx = Some(replica_tx.subscribe());
+            }
+            write_response(&mut socket, rx_client.await?).await?
         }
-        let (tx_client, rx_client) = oneshot::channel();
-        let data = buffer[..size].to_vec();
-        let request = Request::parse(&data)?;
-        process_request(
-            request,
-            tx_client,
-            kv_tx.clone(),
-            &mut transaction_context,
-            replica,
-        )
-        .await?;
-        write_response(&mut socket, rx_client.await?).await?
     }
 }
 
@@ -214,8 +251,9 @@ async fn main() -> Result<()> {
     let port = args.port;
     let master = args.replicaof.map(|s| s.replace(" ", ":"));
     let replica = master.is_some();
-    let listener = TcpListener::bind(format!("127.0.0.1:{port}")).await?;
+    let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     let mut store = KVStore::new();
+    let (replica_tx, _) = broadcast::channel(1024);
 
     if let Some(master) = master {
         connect_to_master(&master, port).await?;
@@ -227,8 +265,9 @@ async fn main() -> Result<()> {
     loop {
         let (socket, _) = listener.accept().await?;
         let kv_tx = kv_tx.clone();
+        let replica_tx = replica_tx.clone();
         tokio::spawn(async move {
-            handle_connection(socket, kv_tx, replica)
+            handle_connection(socket, kv_tx, replica, replica_tx)
                 .await
                 .expect("Connection is handled correctly");
         });

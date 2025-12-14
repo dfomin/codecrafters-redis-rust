@@ -1,6 +1,6 @@
 use crate::resp_types::RespType;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Message {
     Resp(RespType),
     Raw(RespType, Vec<u8>),
