@@ -30,6 +30,7 @@ pub enum Request {
     Info,
     Replconf,
     Psync,
+    Ack,
 }
 
 pub enum RequestType {
@@ -219,10 +220,20 @@ impl Request {
                     && array[1].to_lowercase() == "replication"
                 {
                     return Ok((Request::Info, data[old_index..new_index].to_vec()));
-                } else if array.len() == 3 && array[0].to_lowercase() == "replconf" {
+                } else if array.len() == 3
+                    && array[0].to_lowercase() == "replconf"
+                    && (array[1].to_lowercase() == "listening-port"
+                        || array[1].to_lowercase() == "capa")
+                {
                     return Ok((Request::Replconf, data[old_index..new_index].to_vec()));
                 } else if array.len() == 3 && array[0].to_lowercase() == "psync" {
                     return Ok((Request::Psync, data[old_index..new_index].to_vec()));
+                } else if array.len() == 3
+                    && array[0].to_lowercase() == "replconf"
+                    && array[1].to_lowercase() == "getack"
+                    && array[2] == "*"
+                {
+                    return Ok((Request::Ack, data[old_index..new_index].to_vec()));
                 } else {
                     let payload = std::str::from_utf8(&data)?;
                     return Err(Error::msg(format!("Unexpected input '{}'", payload)));

@@ -135,6 +135,15 @@ async fn process_request(
             )?;
             return Ok(true);
         }
+        Request::Ack => send_and_check(
+            sender,
+            RespType::array(vec![
+                RespType::bulk("REPLCONF"),
+                RespType::bulk("ACK"),
+                RespType::bulk("0"),
+            ])
+            .into(),
+        )?,
     }
     Ok(false)
 }
@@ -202,22 +211,6 @@ async fn handle_connection(
 async fn receive_response(stream: &mut TcpStream, expected: usize) -> Result<()> {
     let mut buffer = vec![0u8; expected];
     stream.read_exact(&mut buffer).await?;
-    // if size == 0 {
-    //     return Err(anyhow!("Master closed connection"));
-    // }
-    // for ch in &buffer[..size] {
-    //     println!("{}", *ch as char);
-    // }
-    // if expected.is_empty() {
-    //     return Ok(());
-    // }
-    // let data = buffer[..size].to_vec();
-    // if data != expected {
-    //     return Err(anyhow!(format!(
-    //         "Unexpected response from master: {:?}",
-    //         data
-    //     )));
-    // }
     Ok(())
 }
 
