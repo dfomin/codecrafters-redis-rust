@@ -145,6 +145,7 @@ async fn process_request(
             ])
             .into(),
         )?,
+        Request::Wait(replicas, delay) => send_and_check(sender, RespType::int(0).into())?,
     }
     Ok(false)
 }

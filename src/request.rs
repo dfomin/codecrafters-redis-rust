@@ -31,6 +31,7 @@ pub enum Request {
     Replconf,
     Psync,
     Ack,
+    Wait(i64, u64),
 }
 
 pub enum RequestType {
@@ -206,6 +207,10 @@ impl Request {
                 && array[2] == "*"
             {
                 return Ok((Request::Ack, data[..new_index].to_vec()));
+            } else if array.len() == 3 && array[0].to_lowercase() == "wait" {
+                let replicas = array[1].parse().unwrap();
+                let delay = array[2].parse().unwrap();
+                return Ok((Request::Wait(replicas, delay), data[..new_index].to_vec()));
             } else {
                 let payload = std::str::from_utf8(&data)?;
                 return Err(Error::msg(format!("Unexpected input '{}'", payload)));
