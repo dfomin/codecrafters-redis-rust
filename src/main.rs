@@ -36,6 +36,7 @@ async fn process_request(
     replica: bool,
     replica_tx: &broadcast::Sender<Vec<u8>>,
     original_data: Vec<u8>,
+    processed_bytes: usize,
 ) -> Result<bool> {
     if let Some(requests) = transaction_context {
         if !matches!(request, Request::Exec) && !matches!(request, Request::Discard) {
@@ -140,7 +141,7 @@ async fn process_request(
             RespType::array(vec![
                 RespType::bulk("REPLCONF"),
                 RespType::bulk("ACK"),
-                RespType::bulk("0"),
+                RespType::bulk(processed_bytes.to_string()),
             ])
             .into(),
         )?,
@@ -165,12 +166,14 @@ async fn write_response(socket: &mut TcpStream, message: Message) -> Result<()> 
 async fn handle_connection(
     mut socket: TcpStream,
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
-    replica: bool,
+    is_connection_to_master: bool,
+    is_replica: bool,
     replica_tx: broadcast::Sender<Vec<u8>>,
 ) -> Result<()> {
     let mut transaction_context: Option<Vec<(Request, Vec<u8>)>> = None;
     let mut replica_rx: Option<broadcast::Receiver<Vec<u8>>> = None;
     let mut data: Vec<u8> = Vec::new();
+    let mut processed_bytes = 0;
     loop {
         if let Some(replica_rx) = &mut replica_rx {
             let data = replica_rx.recv().await?;
@@ -186,22 +189,25 @@ async fn handle_connection(
             }
             let (tx_client, rx_client) = oneshot::channel();
             let (request, original_data) = Request::parse(&data)?;
+            let should_reply = request.should_reply();
+            let original_data_len = original_data.len();
             data.drain(..original_data.len());
-            let is_write = request.is_write();
             let psync = process_request(
                 request,
                 tx_client,
                 kv_tx.clone(),
                 &mut transaction_context,
-                replica,
+                is_replica,
                 &replica_tx,
                 original_data,
+                processed_bytes,
             )
             .await?;
+            processed_bytes += original_data_len;
             if psync {
                 replica_rx = Some(replica_tx.subscribe());
             }
-            if !replica || !is_write {
+            if !is_connection_to_master || should_reply {
                 write_response(&mut socket, rx_client.await?).await?
             }
         }
@@ -217,8 +223,8 @@ async fn receive_response(stream: &mut TcpStream, expected: usize) -> Result<()>
 async fn connect_to_master(
     master: &str,
     port: u64,
+    is_replica: bool,
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
-    replica: bool,
     replica_tx: broadcast::Sender<Vec<u8>>,
 ) -> Result<()> {
     let mut stream = TcpStream::connect(master).await?;
@@ -255,7 +261,7 @@ async fn connect_to_master(
     )
     .await?;
     receive_response(&mut stream, 93).await?;
-    handle_connection(stream, kv_tx, replica, replica_tx).await
+    handle_connection(stream, kv_tx, true, is_replica, replica_tx).await
 }
 
 #[derive(Parser, Debug)]
@@ -272,7 +278,7 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     let port = args.port;
     let master = args.replicaof.map(|s| s.replace(" ", ":"));
-    let replica = master.is_some();
+    let is_replica = master.is_some();
     let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     let mut store = KVStore::new();
     let (replica_tx, _) = broadcast::channel(1024);
@@ -288,8 +294,8 @@ async fn main() -> Result<()> {
             connect_to_master(
                 &master,
                 port,
+                is_replica,
                 kv_tx_for_replica,
-                replica,
                 replica_tx_for_replica,
             )
             .await
@@ -302,7 +308,7 @@ async fn main() -> Result<()> {
         let kv_tx = kv_tx.clone();
         let replica_tx = replica_tx.clone();
         tokio::spawn(async move {
-            handle_connection(socket, kv_tx, replica, replica_tx)
+            handle_connection(socket, kv_tx, false, is_replica, replica_tx)
                 .await
                 .expect("Connection is handled correctly");
         });
