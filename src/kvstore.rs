@@ -61,7 +61,7 @@ impl KVStore {
                     let (response, key, new_streams) = self.process_single_request(request);
                     match response {
                         ProcessResult::NonBlocking(response) => {
-                            sender.send(response.into()).unwrap();
+                            _ = sender.send(response.into());
                         }
                         ProcessResult::Blpop(key, timeout) => {
                             self.create_blpop_channel(sender, key, timeout);

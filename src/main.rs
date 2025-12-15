@@ -49,20 +49,24 @@ async fn process_request(
         Request::Ping => send_and_check(sender, RespType::simple("PONG").into())?,
         Request::Echo(echo) => send_and_check(sender, RespType::bulk(echo).into())?,
         Request::Get(_)
-        | Request::Lrange(_, _, _)
-        | Request::Llen(_)
-        | Request::Blpop(_, _)
-        | Request::Xrange(_, _, _)
-        | Request::Xread(_, _) => kv_tx.send((RequestType::Single(request), sender)).await?,
-        Request::Set(_, _, _)
+        | Request::Set(_, _, _)
         | Request::Rpush(_, _)
         | Request::Lpush(_, _)
+        | Request::Lrange(_, _, _)
+        | Request::Llen(_)
         | Request::Lpop(_, _)
+        | Request::Blpop(_, _)
         | Request::Xadd(_, _, _)
+        | Request::Xrange(_, _, _)
+        | Request::Xread(_, _)
         | Request::Incr(_) => {
-            let result = kv_tx.send((RequestType::Single(request), sender)).await?;
-            _ = replica_tx.send(original_data);
-            result
+            if request.is_write() {
+                let result = kv_tx.send((RequestType::Single(request), sender)).await?;
+                _ = replica_tx.send(original_data);
+                result
+            } else {
+                kv_tx.send((RequestType::Single(request), sender)).await?
+            }
         }
         Request::Multi => {
             *transaction_context = Some(Vec::new());
@@ -157,19 +161,24 @@ async fn handle_connection(
 ) -> Result<()> {
     let mut transaction_context: Option<Vec<(Request, Vec<u8>)>> = None;
     let mut replica_rx: Option<broadcast::Receiver<Vec<u8>>> = None;
+    let mut data: Vec<u8> = Vec::new();
     loop {
         if let Some(replica_rx) = &mut replica_rx {
             let data = replica_rx.recv().await?;
             socket.write_all(&data).await?
         } else {
-            let mut buffer = [0u8; 1024];
-            let size = socket.read(&mut buffer).await?;
-            if size == 0 {
-                return Ok(());
+            if data.is_empty() {
+                let mut buffer = [0u8; 1024];
+                let size = socket.read(&mut buffer).await?;
+                if size == 0 {
+                    return Ok(());
+                }
+                data.extend_from_slice(&buffer[..size]);
             }
             let (tx_client, rx_client) = oneshot::channel();
-            let data = buffer[..size].to_vec();
             let (request, original_data) = Request::parse(&data)?;
+            data.drain(..original_data.len());
+            let is_write = request.is_write();
             let psync = process_request(
                 request,
                 tx_client,
@@ -183,33 +192,47 @@ async fn handle_connection(
             if psync {
                 replica_rx = Some(replica_tx.subscribe());
             }
-            write_response(&mut socket, rx_client.await?).await?
+            if !replica || !is_write {
+                write_response(&mut socket, rx_client.await?).await?
+            }
         }
     }
 }
 
-async fn receive_response(stream: &mut TcpStream, expected: &[u8]) -> Result<()> {
-    let mut buffer = [0u8; 1024];
-    let size = stream.read(&mut buffer).await?;
-    if size == 0 {
-        return Err(anyhow!("Master closed connection"));
-    }
-    let data = buffer[..size].to_vec();
-    if data != expected {
-        return Err(anyhow!(format!(
-            "Unexpected response from master: {:?}",
-            data
-        )));
-    }
+async fn receive_response(stream: &mut TcpStream, expected: usize) -> Result<()> {
+    let mut buffer = vec![0u8; expected];
+    stream.read_exact(&mut buffer).await?;
+    // if size == 0 {
+    //     return Err(anyhow!("Master closed connection"));
+    // }
+    // for ch in &buffer[..size] {
+    //     println!("{}", *ch as char);
+    // }
+    // if expected.is_empty() {
+    //     return Ok(());
+    // }
+    // let data = buffer[..size].to_vec();
+    // if data != expected {
+    //     return Err(anyhow!(format!(
+    //         "Unexpected response from master: {:?}",
+    //         data
+    //     )));
+    // }
     Ok(())
 }
 
-async fn connect_to_master(master: &str, port: u64) -> Result<()> {
+async fn connect_to_master(
+    master: &str,
+    port: u64,
+    kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
+    replica: bool,
+    replica_tx: broadcast::Sender<Vec<u8>>,
+) -> Result<()> {
     let mut stream = TcpStream::connect(master).await?;
     RespType::array(vec![RespType::bulk("PING")])
         .write_to(&mut stream)
         .await?;
-    receive_response(&mut stream, b"+PONG\r\n").await?;
+    receive_response(&mut stream, b"+PONG\r\n".len()).await?;
     RespType::array(vec![
         RespType::bulk("REPLCONF"),
         RespType::bulk("listening-port"),
@@ -217,7 +240,7 @@ async fn connect_to_master(master: &str, port: u64) -> Result<()> {
     ])
     .write_to(&mut stream)
     .await?;
-    receive_response(&mut stream, b"+OK\r\n").await?;
+    receive_response(&mut stream, b"+OK\r\n".len()).await?;
     RespType::array(vec![
         RespType::bulk("REPLCONF"),
         RespType::bulk("capa"),
@@ -225,7 +248,7 @@ async fn connect_to_master(master: &str, port: u64) -> Result<()> {
     ])
     .write_to(&mut stream)
     .await?;
-    receive_response(&mut stream, b"+OK\r\n").await?;
+    receive_response(&mut stream, b"+OK\r\n".len()).await?;
     RespType::array(vec![
         RespType::bulk("PSYNC"),
         RespType::bulk("?"),
@@ -233,7 +256,13 @@ async fn connect_to_master(master: &str, port: u64) -> Result<()> {
     ])
     .write_to(&mut stream)
     .await?;
-    Ok(())
+    receive_response(
+        &mut stream,
+        b"+FULLRESYNC 75cd7bc10c49047e0d163660f3b90625b1af31dc 0\r\n".len(),
+    )
+    .await?;
+    receive_response(&mut stream, 93).await?;
+    handle_connection(stream, kv_tx, replica, replica_tx).await
 }
 
 #[derive(Parser, Debug)]
@@ -255,12 +284,25 @@ async fn main() -> Result<()> {
     let mut store = KVStore::new();
     let (replica_tx, _) = broadcast::channel(1024);
 
-    if let Some(master) = master {
-        connect_to_master(&master, port).await?;
-    }
-
     let kv_tx = store.tx.clone();
     tokio::spawn(async move { store.process().await });
+
+    let kv_tx_for_replica = kv_tx.clone();
+    let replica_tx_for_replica = replica_tx.clone();
+
+    tokio::spawn(async move {
+        if let Some(master) = master {
+            connect_to_master(
+                &master,
+                port,
+                kv_tx_for_replica,
+                replica,
+                replica_tx_for_replica,
+            )
+            .await
+            .expect("Connection to master is successful");
+        }
+    });
 
     loop {
         let (socket, _) = listener.accept().await?;

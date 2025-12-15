@@ -235,4 +235,16 @@ impl Request {
         let payload = std::str::from_utf8(&data)?;
         Err(Error::msg(format!("Unexpected input '{}'", payload)))
     }
+
+    pub fn is_write(&self) -> bool {
+        match self {
+            Request::Set(_, _, _)
+            | Request::Rpush(_, _)
+            | Request::Lpush(_, _)
+            | Request::Lpop(_, _)
+            | Request::Xadd(_, _, _)
+            | Request::Incr(_) => true,
+            _ => false,
+        }
+    }
 }
