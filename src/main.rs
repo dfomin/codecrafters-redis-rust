@@ -145,7 +145,12 @@ async fn process_request(
             ])
             .into(),
         )?,
-        Request::Wait(replicas, delay) => send_and_check(sender, RespType::int(0).into())?,
+        Request::Wait(replicas, delay) => {
+            send_and_check(
+                sender,
+                RespType::int(replica_tx.receiver_count() as i64).into(),
+            )?;
+        }
     }
     Ok(false)
 }
