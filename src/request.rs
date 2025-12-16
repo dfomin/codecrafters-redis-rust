@@ -228,7 +228,8 @@ impl Request {
             | Request::Lpush(_, _)
             | Request::Lpop(_, _)
             | Request::Xadd(_, _, _)
-            | Request::Incr(_) => true,
+            | Request::Incr(_)
+            | Request::Ack => true,
             _ => false,
         }
     }

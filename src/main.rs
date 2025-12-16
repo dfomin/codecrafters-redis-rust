@@ -7,19 +7,48 @@ mod request;
 mod resp_types;
 mod response;
 
-use std::fs;
+use std::{fs, time::Duration};
 
 use anyhow::{anyhow, Result};
+use bytes::BytesMut;
 use clap::Parser;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::{broadcast, mpsc, oneshot},
+    time,
 };
 
 use request::Request;
 
-use crate::{kvstore::KVStore, request::RequestType, resp_types::RespType, response::Message};
+use crate::{
+    kvstore::KVStore,
+    request::RequestType,
+    resp_types::{parse_array, RespType},
+    response::Message,
+};
+
+#[derive(Clone)]
+struct ReplicaCommunication {
+    data: Vec<u8>,
+    channel: Option<(mpsc::Sender<usize>, u64)>,
+}
+
+impl ReplicaCommunication {
+    fn from(data: Vec<u8>) -> Self {
+        Self {
+            data,
+            channel: None,
+        }
+    }
+
+    fn from_with_channel(data: Vec<u8>, channel: mpsc::Sender<usize>, timeout: u64) -> Self {
+        Self {
+            data,
+            channel: Some((channel, timeout)),
+        }
+    }
+}
 
 fn send_and_check(sender: oneshot::Sender<Message>, response: Message) -> Result<()> {
     sender
@@ -34,15 +63,15 @@ async fn process_request(
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
     transaction_context: &mut Option<Vec<(Request, Vec<u8>)>>,
     replica: bool,
-    replica_tx: &broadcast::Sender<Vec<u8>>,
+    replica_tx: &broadcast::Sender<ReplicaCommunication>,
     original_data: Vec<u8>,
-    processed_bytes: usize,
-) -> Result<bool> {
+    mut processed_bytes: usize,
+) -> Result<(bool, usize)> {
     if let Some(requests) = transaction_context {
         if !matches!(request, Request::Exec) && !matches!(request, Request::Discard) {
             requests.push((request, original_data));
             send_and_check(sender, RespType::simple("QUEUED").into())?;
-            return Ok(false);
+            return Ok((false, processed_bytes));
         }
     }
 
@@ -63,7 +92,8 @@ async fn process_request(
         | Request::Incr(_) => {
             if request.is_write() {
                 let result = kv_tx.send((RequestType::Single(request), sender)).await?;
-                _ = replica_tx.send(original_data);
+                processed_bytes += original_data.len();
+                _ = replica_tx.send(ReplicaCommunication::from(original_data));
                 result
             } else {
                 kv_tx.send((RequestType::Single(request), sender)).await?
@@ -75,25 +105,15 @@ async fn process_request(
         }
         Request::Exec => {
             if let Some(requests) = transaction_context.take() {
-                let write_commands: Vec<_> = requests
-                    .iter()
-                    .map(|x| match x.0 {
-                        Request::Set(_, _, _)
-                        | Request::Rpush(_, _)
-                        | Request::Lpush(_, _)
-                        | Request::Lpop(_, _)
-                        | Request::Xadd(_, _, _)
-                        | Request::Incr(_) => true,
-                        _ => false,
-                    })
-                    .collect();
+                let write_commands: Vec<_> = requests.iter().map(|x| x.0.is_write()).collect();
                 let (requests, data): (Vec<_>, Vec<_>) = requests.into_iter().unzip();
                 kv_tx
                     .send((RequestType::Transaction(requests), sender))
                     .await?;
                 for (d, is_write) in data.into_iter().zip(write_commands) {
                     if is_write {
-                        _ = replica_tx.send(d);
+                        processed_bytes += d.len();
+                        _ = replica_tx.send(ReplicaCommunication::from(d));
                     }
                 }
             } else {
@@ -134,25 +154,63 @@ async fn process_request(
                     content,
                 ),
             )?;
-            return Ok(true);
+            return Ok((true, processed_bytes));
         }
-        Request::Ack => send_and_check(
-            sender,
-            RespType::array(vec![
+        Request::Ack => {
+            let data = RespType::array(vec![
                 RespType::bulk("REPLCONF"),
                 RespType::bulk("ACK"),
                 RespType::bulk(processed_bytes.to_string()),
-            ])
-            .into(),
-        )?,
-        Request::Wait(replicas, delay) => {
-            send_and_check(
-                sender,
-                RespType::int(replica_tx.receiver_count() as i64).into(),
-            )?;
+            ]);
+            send_and_check(sender, data.into())?;
+        }
+        Request::Wait(min_replicas, timeout) => {
+            if processed_bytes == 0 {
+                send_and_check(
+                    sender,
+                    RespType::int(replica_tx.receiver_count() as i64).into(),
+                )?
+            } else {
+                let (ack_tx, mut ack_rx) = mpsc::channel(32);
+                let data = RespType::array(vec![
+                    RespType::bulk("REPLCONF"),
+                    RespType::bulk("GETACK"),
+                    RespType::bulk("*"),
+                ]);
+                let mut buf = BytesMut::new();
+                data.write_bytes(&mut buf);
+                _ = replica_tx.send(ReplicaCommunication::from_with_channel(
+                    buf.to_vec(),
+                    ack_tx,
+                    timeout,
+                ));
+                let mut synced_replicas = 0;
+                let deadline = time::Instant::now() + Duration::from_millis(timeout);
+                loop {
+                    let remaining = deadline.saturating_duration_since(time::Instant::now());
+                    match time::timeout(remaining, ack_rx.recv()).await {
+                        Ok(Some(replica_processed_bytes)) => {
+                            if replica_processed_bytes >= processed_bytes {
+                                synced_replicas += 1;
+                                if synced_replicas >= min_replicas {
+                                    break;
+                                }
+                            }
+                        }
+                        Ok(None) => {
+                            break;
+                        }
+                        Err(_) => {
+                            break;
+                        }
+                    }
+                }
+                send_and_check(sender, RespType::int(synced_replicas).into())?;
+                processed_bytes += buf.len();
+            }
         }
     }
-    Ok(false)
+    Ok((false, processed_bytes))
 }
 
 async fn write_response(socket: &mut TcpStream, message: Message) -> Result<()> {
@@ -174,16 +232,31 @@ async fn handle_connection(
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
     is_connection_to_master: bool,
     is_replica: bool,
-    replica_tx: broadcast::Sender<Vec<u8>>,
+    replica_tx: broadcast::Sender<ReplicaCommunication>,
 ) -> Result<()> {
     let mut transaction_context: Option<Vec<(Request, Vec<u8>)>> = None;
-    let mut replica_rx: Option<broadcast::Receiver<Vec<u8>>> = None;
+    let mut replica_rx: Option<broadcast::Receiver<ReplicaCommunication>> = None;
     let mut data: Vec<u8> = Vec::new();
     let mut processed_bytes = 0;
     loop {
         if let Some(replica_rx) = &mut replica_rx {
-            let data = replica_rx.recv().await?;
-            socket.write_all(&data).await?
+            let ReplicaCommunication { data, channel } = replica_rx.recv().await?;
+            socket.write_all(&data).await?;
+            if let Some((channel, timeout)) = channel {
+                let mut buffer = [0u8; 1024];
+                match time::timeout(Duration::from_millis(timeout), socket.read(&mut buffer)).await
+                {
+                    Ok(Ok(size)) => {
+                        if size > 0 {
+                            if let Ok((array, _)) = parse_array(&buffer[..size], 1) {
+                                let response_processed_bytes = array[2].parse().unwrap();
+                                _ = channel.send(response_processed_bytes).await;
+                            }
+                        }
+                    }
+                    _ => (),
+                }
+            }
         } else {
             if data.is_empty() {
                 let mut buffer = [0u8; 1024];
@@ -196,9 +269,9 @@ async fn handle_connection(
             let (tx_client, rx_client) = oneshot::channel();
             let (request, original_data) = Request::parse(&data)?;
             let should_reply = request.should_reply();
-            let original_data_len = original_data.len();
+            let processed_write_data = original_data.len();
             data.drain(..original_data.len());
-            let psync = process_request(
+            let (psync, new_processed_data) = process_request(
                 request,
                 tx_client,
                 kv_tx.clone(),
@@ -209,7 +282,11 @@ async fn handle_connection(
                 processed_bytes,
             )
             .await?;
-            processed_bytes += original_data_len;
+            if is_connection_to_master {
+                processed_bytes += processed_write_data;
+            } else {
+                processed_bytes = new_processed_data;
+            }
             if psync {
                 replica_rx = Some(replica_tx.subscribe());
             }
@@ -231,7 +308,7 @@ async fn connect_to_master(
     port: u64,
     is_replica: bool,
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
-    replica_tx: broadcast::Sender<Vec<u8>>,
+    replica_tx: broadcast::Sender<ReplicaCommunication>,
 ) -> Result<()> {
     let mut stream = TcpStream::connect(master).await?;
     RespType::array(vec![RespType::bulk("PING")])
