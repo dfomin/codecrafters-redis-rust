@@ -30,8 +30,8 @@ enum ProcessResult {
 }
 
 pub struct KVStoreData {
-    data: RedisType,
-    expire: Option<SystemTime>,
+    pub data: RedisType,
+    pub expire: Option<SystemTime>,
 }
 
 pub struct KVStore {
@@ -44,9 +44,13 @@ pub struct KVStore {
 
 impl KVStore {
     pub fn new() -> Self {
+        Self::from(HashMap::new())
+    }
+
+    pub fn from(store: HashMap<String, KVStoreData>) -> Self {
         let (tx, rx) = mpsc::channel(128);
         Self {
-            store: HashMap::new(),
+            store,
             blpop_queue: HashMap::new(),
             stream_queue: VecDeque::new(),
             tx,
@@ -201,6 +205,9 @@ impl KVStore {
                     ))
                 }
             }
+            Request::Keys(_) => ProcessResult::NonBlocking(RespType::array(
+                self.store.keys().map(|v| RespType::bulk(v)).collect(),
+            )),
             _ => panic!("Unexpected request for kvstore {:?}", request),
         };
 

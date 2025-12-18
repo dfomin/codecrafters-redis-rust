@@ -1,4 +1,5 @@
 mod kvstore;
+mod persistence;
 mod redis_list;
 mod redis_stream;
 mod redis_string;
@@ -23,6 +24,7 @@ use request::Request;
 
 use crate::{
     kvstore::KVStore,
+    persistence::load_rdb,
     request::RequestType,
     resp_types::{parse_array, RespType},
     response::Message,
@@ -90,7 +92,8 @@ async fn process_request(
         | Request::Xadd(_, _, _)
         | Request::Xrange(_, _, _)
         | Request::Xread(_, _)
-        | Request::Incr(_) => {
+        | Request::Incr(_)
+        | Request::Keys(_) => {
             if request.is_write() {
                 let result = kv_tx.send((RequestType::Single(request), sender)).await?;
                 processed_bytes += original_data.len();
@@ -383,17 +386,25 @@ async fn main() -> Result<()> {
     let master = args.replicaof.map(|s| s.replace(" ", ":"));
     let is_replica = master.is_some();
     let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
-    let mut store = KVStore::new();
     let (replica_tx, _) = broadcast::channel(1024);
     let mut config = HashMap::new();
 
-    if let Some(dir) = args.dir {
-        config.insert("dir".to_string(), dir);
+    if let Some(dir) = &args.dir {
+        config.insert("dir".to_string(), dir.to_string());
     }
 
-    if let Some(db_filename) = args.dbfilename {
-        config.insert("db_filename".to_string(), db_filename);
+    if let Some(db_filename) = &args.dbfilename {
+        config.insert("db_filename".to_string(), db_filename.to_string());
     }
+
+    let mut store_data = HashMap::new();
+    if let (Some(dir), Some(db_filename)) = (args.dir, args.dbfilename) {
+        if let Ok(data) = load_rdb(&dir, &db_filename) {
+            store_data = data;
+        }
+    }
+
+    let mut store = KVStore::from(store_data);
 
     let kv_tx = store.tx.clone();
     tokio::spawn(async move { store.process().await });
