@@ -7,7 +7,7 @@ mod request;
 mod resp_types;
 mod response;
 
-use std::{fs, time::Duration};
+use std::{collections::HashMap, fs, time::Duration};
 
 use anyhow::{anyhow, Result};
 use bytes::BytesMut;
@@ -66,6 +66,7 @@ async fn process_request(
     replica_tx: &broadcast::Sender<ReplicaCommunication>,
     original_data: Vec<u8>,
     mut processed_bytes: usize,
+    config: &HashMap<String, String>,
 ) -> Result<(bool, usize)> {
     if let Some(requests) = transaction_context {
         if !matches!(request, Request::Exec) && !matches!(request, Request::Discard) {
@@ -209,6 +210,16 @@ async fn process_request(
                 processed_bytes += buf.len();
             }
         }
+        Request::ConfigGet(key) => {
+            if let Some(value) = config.get(&key) {
+                send_and_check(
+                    sender,
+                    RespType::array(vec![RespType::bulk(key), RespType::bulk(value)]).into(),
+                )?
+            } else {
+                send_and_check(sender, RespType::array(vec![]).into())?
+            }
+        }
     }
     Ok((false, processed_bytes))
 }
@@ -233,6 +244,7 @@ async fn handle_connection(
     is_connection_to_master: bool,
     is_replica: bool,
     replica_tx: broadcast::Sender<ReplicaCommunication>,
+    config: HashMap<String, String>,
 ) -> Result<()> {
     let mut transaction_context: Option<Vec<(Request, Vec<u8>)>> = None;
     let mut replica_rx: Option<broadcast::Receiver<ReplicaCommunication>> = None;
@@ -280,6 +292,7 @@ async fn handle_connection(
                 &replica_tx,
                 original_data,
                 processed_bytes,
+                &config,
             )
             .await?;
             if is_connection_to_master {
@@ -309,6 +322,7 @@ async fn connect_to_master(
     is_replica: bool,
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
     replica_tx: broadcast::Sender<ReplicaCommunication>,
+    config: HashMap<String, String>,
 ) -> Result<()> {
     let mut stream = TcpStream::connect(master).await?;
     RespType::array(vec![RespType::bulk("PING")])
@@ -344,7 +358,7 @@ async fn connect_to_master(
     )
     .await?;
     receive_response(&mut stream, 93).await?;
-    handle_connection(stream, kv_tx, true, is_replica, replica_tx).await
+    handle_connection(stream, kv_tx, true, is_replica, replica_tx, config).await
 }
 
 #[derive(Parser, Debug)]
@@ -354,6 +368,12 @@ struct Args {
 
     #[arg(short, long)]
     replicaof: Option<String>,
+
+    #[arg(short, long)]
+    dir: Option<String>,
+
+    #[arg(short, long)]
+    dbfilename: Option<String>,
 }
 
 #[tokio::main]
@@ -365,6 +385,15 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     let mut store = KVStore::new();
     let (replica_tx, _) = broadcast::channel(1024);
+    let mut config = HashMap::new();
+
+    if let Some(dir) = args.dir {
+        config.insert("dir".to_string(), dir);
+    }
+
+    if let Some(db_filename) = args.dbfilename {
+        config.insert("db_filename".to_string(), db_filename);
+    }
 
     let kv_tx = store.tx.clone();
     tokio::spawn(async move { store.process().await });
@@ -372,6 +401,7 @@ async fn main() -> Result<()> {
     let kv_tx_for_replica = kv_tx.clone();
     let replica_tx_for_replica = replica_tx.clone();
 
+    let cloned_config = config.clone();
     tokio::spawn(async move {
         if let Some(master) = master {
             connect_to_master(
@@ -380,6 +410,7 @@ async fn main() -> Result<()> {
                 is_replica,
                 kv_tx_for_replica,
                 replica_tx_for_replica,
+                cloned_config,
             )
             .await
             .expect("Connection to master is successful");
@@ -390,8 +421,9 @@ async fn main() -> Result<()> {
         let (socket, _) = listener.accept().await?;
         let kv_tx = kv_tx.clone();
         let replica_tx = replica_tx.clone();
+        let config = config.clone();
         tokio::spawn(async move {
-            handle_connection(socket, kv_tx, false, is_replica, replica_tx)
+            handle_connection(socket, kv_tx, false, is_replica, replica_tx, config)
                 .await
                 .expect("Connection is handled correctly");
         });

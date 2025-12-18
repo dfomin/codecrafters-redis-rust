@@ -32,6 +32,7 @@ pub enum Request {
     Psync,
     Ack,
     Wait(i64, u64),
+    ConfigGet(String),
 }
 
 pub enum RequestType {
@@ -211,6 +212,14 @@ impl Request {
                 let replicas = array[1].parse().unwrap();
                 let delay = array[2].parse().unwrap();
                 return Ok((Request::Wait(replicas, delay), data[..new_index].to_vec()));
+            } else if array.len() == 3
+                && array[0].to_lowercase() == "config"
+                && array[1].to_lowercase() == "get"
+            {
+                return Ok((
+                    Request::ConfigGet(array[2].to_string()),
+                    data[..new_index].to_vec(),
+                ));
             } else {
                 let payload = std::str::from_utf8(&data)?;
                 return Err(Error::msg(format!("Unexpected input '{}'", payload)));
