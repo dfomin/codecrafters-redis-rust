@@ -42,17 +42,6 @@ pub fn load_rdb(dir: &str, db_filename: &str) -> Result<HashMap<String, KVStoreD
     let size = read_length(&stream, &mut i)?;
     let _expire_size = read_length(&stream, &mut i)?;
     for _ in 0..size {
-        let data_type = stream[i];
-        i += 1;
-        if data_type != 0 {
-            return Err(anyhow!("Only strings are supported"));
-        }
-        let key_length = read_length(&stream, &mut i)?;
-        let key = str::from_utf8(&stream[i..i + key_length])?;
-        i += key_length;
-        let value_length = read_length(&stream, &mut i)?;
-        let value = str::from_utf8(&stream[i..i + value_length])?;
-        i += value_length;
         let mut expire: Option<SystemTime> = None;
         if stream[i] == 0xFC {
             i += 1;
@@ -71,6 +60,17 @@ pub fn load_rdb(dir: &str, db_filename: &str) -> Result<HashMap<String, KVStoreD
             );
             i += 4;
         }
+        let data_type = stream[i];
+        i += 1;
+        if data_type != 0 {
+            return Err(anyhow!("Only strings are supported"));
+        }
+        let key_length = read_length(&stream, &mut i)?;
+        let key = str::from_utf8(&stream[i..i + key_length])?;
+        i += key_length;
+        let value_length = read_length(&stream, &mut i)?;
+        let value = str::from_utf8(&stream[i..i + value_length])?;
+        i += value_length;
         result.insert(
             key.to_string(),
             KVStoreData {

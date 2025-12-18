@@ -206,7 +206,7 @@ impl KVStore {
                 }
             }
             Request::Keys(_) => ProcessResult::NonBlocking(RespType::array(
-                self.store.keys().map(|v| RespType::bulk(v)).collect(),
+                self.keys().iter().map(|v| RespType::bulk(v)).collect(),
             )),
             _ => panic!("Unexpected request for kvstore {:?}", request),
         };
@@ -582,5 +582,15 @@ impl KVStore {
             }
             _ => panic!("INCR on non string"),
         }
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.store
+            .iter()
+            .filter_map(|(k, v)| match v.expire {
+                Some(expire) if expire > SystemTime::now() => None,
+                _ => Some(k.to_string()),
+            })
+            .collect()
     }
 }
