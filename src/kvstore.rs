@@ -3,6 +3,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use clap::builder::styling::Reset;
 use tokio::{
     sync::{
         mpsc,
@@ -230,6 +231,9 @@ impl KVStore {
             Request::Zscore(key, name) => ProcessResult::NonBlocking(RespType::BulkString(
                 BulkString(self.zscore(&key, &name)),
             )),
+            Request::Zrem(key, name) => {
+                ProcessResult::NonBlocking(RespType::int(self.zrem(&key, &name)))
+            }
             _ => panic!("Unexpected request for kvstore {:?}", request),
         };
 
@@ -682,6 +686,18 @@ impl KVStore {
             set.zscore(name).map(|f| f.to_string())
         } else {
             None
+        }
+    }
+
+    fn zrem(&mut self, key: &str, name: &str) -> i64 {
+        if let Some(KVStoreData {
+            data: RedisType::Set(set),
+            ..
+        }) = self.store.get_mut(key)
+        {
+            set.zrem(name)
+        } else {
+            0
         }
     }
 }

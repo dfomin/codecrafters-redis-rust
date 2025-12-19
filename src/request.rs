@@ -39,6 +39,7 @@ pub enum Request {
     Zrange(String, i64, i64),
     Zcard(String),
     Zscore(String, String),
+    Zrem(String, String),
 }
 
 pub enum RequestType {
@@ -246,6 +247,10 @@ impl Request {
                 let key = array[1].to_string();
                 let name = array[2].to_string();
                 return Ok((Request::Zscore(key, name), data[..index].to_vec()));
+            } else if array.len() == 3 && array[0].to_lowercase() == "zrem" {
+                let key = array[1].to_string();
+                let name = array[2].to_string();
+                return Ok((Request::Zrem(key, name), data[..index].to_vec()));
             } else {
                 let payload = std::str::from_utf8(&data)?;
                 return Err(Error::msg(format!("Unexpected input '{}'", payload)));

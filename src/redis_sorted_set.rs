@@ -77,4 +77,13 @@ impl RedisSortedSet {
     pub fn zscore(&self, name: &str) -> Option<f64> {
         self.keys.get(name).map(|f| f.0)
     }
+
+    pub fn zrem(&mut self, name: &str) -> i64 {
+        if let Some(score) = self.keys.remove(name) {
+            self.data.remove(&(score, name.to_string()));
+            1
+        } else {
+            0
+        }
+    }
 }
