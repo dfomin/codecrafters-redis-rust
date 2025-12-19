@@ -1,6 +1,7 @@
 mod kvstore;
 mod persistence;
 mod redis_list;
+mod redis_sorted_set;
 mod redis_stream;
 mod redis_string;
 mod redis_types;
@@ -93,7 +94,8 @@ async fn process_request(
         | Request::Xrange(_, _, _)
         | Request::Xread(_, _)
         | Request::Incr(_)
-        | Request::Keys(_) => {
+        | Request::Keys
+        | Request::Zadd(_, _, _) => {
             if request.is_write() {
                 let result = kv_tx.send((RequestType::Single(request), sender)).await?;
                 processed_bytes += original_data.len();

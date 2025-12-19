@@ -13,6 +13,7 @@ use tokio::{
 
 use crate::{
     redis_list::RedisList,
+    redis_sorted_set::RedisSortedSet,
     redis_stream::{
         RedisStream, StreamEntry, StreamId, StreamIdState, StreamIdWrapper, StreamWaiter,
     },
@@ -205,9 +206,13 @@ impl KVStore {
                     ))
                 }
             }
-            Request::Keys(_) => ProcessResult::NonBlocking(RespType::array(
+            Request::Keys => ProcessResult::NonBlocking(RespType::array(
                 self.keys().iter().map(|v| RespType::bulk(v)).collect(),
             )),
+            Request::Zadd(key, score, name) => {
+                let result = self.zadd(&key, score, &name);
+                ProcessResult::NonBlocking(RespType::int(result))
+            }
             _ => panic!("Unexpected request for kvstore {:?}", request),
         };
 
@@ -592,5 +597,26 @@ impl KVStore {
                 _ => Some(k.to_string()),
             })
             .collect()
+    }
+
+    fn zadd(&mut self, key: &str, score: f64, name: &str) -> i64 {
+        if let Some(KVStoreData {
+            data: RedisType::Set(set),
+            ..
+        }) = self.store.get_mut(key)
+        {
+            set.zadd(score, name)
+        } else {
+            let mut redis_set = RedisSortedSet::new();
+            let result = redis_set.zadd(score, name);
+            self.store.insert(
+                key.to_string(),
+                KVStoreData {
+                    data: RedisType::Set(redis_set),
+                    expire: None,
+                },
+            );
+            result
+        }
     }
 }

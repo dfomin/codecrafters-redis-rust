@@ -33,7 +33,8 @@ pub enum Request {
     Ack,
     Wait(i64, u64),
     ConfigGet(String),
-    Keys(String),
+    Keys,
+    Zadd(String, f64, String),
 }
 
 pub enum RequestType {
@@ -219,7 +220,12 @@ impl Request {
                 && array[0].to_lowercase() == "keys"
                 && array[1].to_lowercase() == "*"
             {
-                return Ok((Request::Keys(array[1].to_string()), data[..index].to_vec()));
+                return Ok((Request::Keys, data[..index].to_vec()));
+            } else if array.len() == 4 && array[0].to_lowercase() == "zadd" {
+                let key = array[1].to_string();
+                let score = array[2].parse().unwrap();
+                let name = array[3].to_string();
+                return Ok((Request::Zadd(key, score, name), data[..index].to_vec()));
             } else {
                 let payload = std::str::from_utf8(&data)?;
                 return Err(Error::msg(format!("Unexpected input '{}'", payload)));
