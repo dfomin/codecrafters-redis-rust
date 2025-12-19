@@ -98,7 +98,8 @@ async fn process_request(
         | Request::Zadd(_, _, _)
         | Request::Zrank(_, _)
         | Request::Zrange(_, _, _)
-        | Request::Zcard(_) => {
+        | Request::Zcard(_)
+        | Request::Zscore(_, _) => {
             if request.is_write() {
                 let result = kv_tx.send((RequestType::Single(request), sender)).await?;
                 processed_bytes += original_data.len();

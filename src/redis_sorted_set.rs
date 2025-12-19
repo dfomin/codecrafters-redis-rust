@@ -73,4 +73,8 @@ impl RedisSortedSet {
     pub fn zcard(&self) -> i64 {
         self.data.len() as i64
     }
+
+    pub fn zscore(&self, name: &str) -> Option<f64> {
+        self.keys.get(name).map(|f| f.0)
+    }
 }

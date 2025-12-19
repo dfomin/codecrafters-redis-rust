@@ -38,6 +38,7 @@ pub enum Request {
     Zrank(String, String),
     Zrange(String, i64, i64),
     Zcard(String),
+    Zscore(String, String),
 }
 
 pub enum RequestType {
@@ -241,6 +242,10 @@ impl Request {
             } else if array.len() == 2 && array[0].to_lowercase() == "zcard" {
                 let key = array[1].to_string();
                 return Ok((Request::Zcard(key), data[..index].to_vec()));
+            } else if array.len() == 3 && array[0].to_lowercase() == "zscore" {
+                let key = array[1].to_string();
+                let name = array[2].to_string();
+                return Ok((Request::Zscore(key, name), data[..index].to_vec()));
             } else {
                 let payload = std::str::from_utf8(&data)?;
                 return Err(Error::msg(format!("Unexpected input '{}'", payload)));
