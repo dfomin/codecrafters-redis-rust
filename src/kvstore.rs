@@ -220,6 +220,12 @@ impl KVStore {
                     ProcessResult::NonBlocking(RespType::bulk_none())
                 }
             }
+            Request::Zrange(key, start, end) => {
+                let result = self.zrange(&key, start, end);
+                ProcessResult::NonBlocking(RespType::array(
+                    result.into_iter().map(|v| RespType::bulk(v)).collect(),
+                ))
+            }
             _ => panic!("Unexpected request for kvstore {:?}", request),
         };
 
@@ -636,6 +642,18 @@ impl KVStore {
             set.zrank(name)
         } else {
             None
+        }
+    }
+
+    fn zrange(&self, key: &str, start: i64, end: i64) -> Vec<String> {
+        if let Some(KVStoreData {
+            data: RedisType::Set(set),
+            ..
+        }) = self.store.get(key)
+        {
+            set.zrange(start, end)
+        } else {
+            vec![]
         }
     }
 }

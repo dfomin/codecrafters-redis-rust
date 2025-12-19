@@ -36,6 +36,7 @@ pub enum Request {
     Keys,
     Zadd(String, f64, String),
     Zrank(String, String),
+    Zrange(String, i64, i64),
 }
 
 pub enum RequestType {
@@ -231,6 +232,11 @@ impl Request {
                 let key = array[1].to_string();
                 let name = array[2].to_string();
                 return Ok((Request::Zrank(key, name), data[..index].to_vec()));
+            } else if array.len() == 4 && array[0].to_lowercase() == "zrange" {
+                let key = array[1].to_string();
+                let start = array[2].parse().unwrap();
+                let end = array[3].parse().unwrap();
+                return Ok((Request::Zrange(key, start, end), data[..index].to_vec()));
             } else {
                 let payload = std::str::from_utf8(&data)?;
                 return Err(Error::msg(format!("Unexpected input '{}'", payload)));
