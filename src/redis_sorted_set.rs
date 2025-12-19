@@ -51,7 +51,13 @@ impl RedisSortedSet {
             .map(|(i, _)| i as i64)
     }
 
-    pub fn zrange(&self, start: i64, mut end: i64) -> Vec<String> {
+    pub fn zrange(&self, mut start: i64, mut end: i64) -> Vec<String> {
+        if start < 0 {
+            start = (self.data.len() as i64 + start).max(0);
+        }
+        if end < 0 {
+            end = (self.data.len() as i64 + end).max(0);
+        }
         end = end.min(self.data.len() as i64 - 1);
         if start >= self.data.len() as i64 || start > end {
             return vec![];
