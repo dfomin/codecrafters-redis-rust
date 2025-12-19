@@ -69,4 +69,8 @@ impl RedisSortedSet {
             .map(|(_, v)| v.to_string())
             .collect()
     }
+
+    pub fn zcard(&self) -> i64 {
+        self.data.len() as i64
+    }
 }

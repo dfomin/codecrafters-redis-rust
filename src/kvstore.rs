@@ -226,6 +226,7 @@ impl KVStore {
                     result.into_iter().map(|v| RespType::bulk(v)).collect(),
                 ))
             }
+            Request::Zcard(key) => ProcessResult::NonBlocking(RespType::int(self.zcard(&key))),
             _ => panic!("Unexpected request for kvstore {:?}", request),
         };
 
@@ -654,6 +655,18 @@ impl KVStore {
             set.zrange(start, end)
         } else {
             vec![]
+        }
+    }
+
+    fn zcard(&self, key: &str) -> i64 {
+        if let Some(KVStoreData {
+            data: RedisType::Set(set),
+            ..
+        }) = self.store.get(key)
+        {
+            set.zcard()
+        } else {
+            0
         }
     }
 }
