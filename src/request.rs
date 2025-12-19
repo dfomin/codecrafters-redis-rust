@@ -35,6 +35,7 @@ pub enum Request {
     ConfigGet(String),
     Keys,
     Zadd(String, f64, String),
+    Zrank(String, String),
 }
 
 pub enum RequestType {
@@ -226,6 +227,10 @@ impl Request {
                 let score = array[2].parse().unwrap();
                 let name = array[3].to_string();
                 return Ok((Request::Zadd(key, score, name), data[..index].to_vec()));
+            } else if array.len() == 3 && array[0].to_lowercase() == "zrank" {
+                let key = array[1].to_string();
+                let name = array[2].to_string();
+                return Ok((Request::Zrank(key, name), data[..index].to_vec()));
             } else {
                 let payload = std::str::from_utf8(&data)?;
                 return Err(Error::msg(format!("Unexpected input '{}'", payload)));

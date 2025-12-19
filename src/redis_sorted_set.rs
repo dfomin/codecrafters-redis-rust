@@ -42,4 +42,12 @@ impl RedisSortedSet {
         self.data.insert((FloatKey(score), name.to_string()));
         result
     }
+
+    pub fn zrank(&self, name: &str) -> Option<i64> {
+        self.data
+            .iter()
+            .enumerate()
+            .find(|(_, (_, v))| v == name)
+            .map(|(i, _)| i as i64)
+    }
 }

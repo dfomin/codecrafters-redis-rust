@@ -213,6 +213,13 @@ impl KVStore {
                 let result = self.zadd(&key, score, &name);
                 ProcessResult::NonBlocking(RespType::int(result))
             }
+            Request::Zrank(key, name) => {
+                if let Some(result) = self.zrank(&key, &name) {
+                    ProcessResult::NonBlocking(RespType::int(result))
+                } else {
+                    ProcessResult::NonBlocking(RespType::bulk_none())
+                }
+            }
             _ => panic!("Unexpected request for kvstore {:?}", request),
         };
 
@@ -617,6 +624,18 @@ impl KVStore {
                 },
             );
             result
+        }
+    }
+
+    fn zrank(&self, key: &str, name: &str) -> Option<i64> {
+        if let Some(KVStoreData {
+            data: RedisType::Set(set),
+            ..
+        }) = self.store.get(key)
+        {
+            set.zrank(name)
+        } else {
+            None
         }
     }
 }
