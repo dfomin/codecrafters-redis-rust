@@ -234,7 +234,18 @@ impl KVStore {
             Request::Zrem(key, name) => {
                 ProcessResult::NonBlocking(RespType::int(self.zrem(&key, &name)))
             }
-            Request::Geoadd(_, _, _, _) => ProcessResult::NonBlocking(RespType::int(1)),
+            Request::Geoadd(key, long, lat, name) => {
+                let result = if long < -180.0
+                    || long > 180.0
+                    || lat < -85.05112878
+                    || lat > 85.05112878
+                {
+                    RespType::error(&format!("invalid longitude,latitude pair {},{}", long, lat))
+                } else {
+                    RespType::int(1)
+                };
+                ProcessResult::NonBlocking(result)
+            }
             _ => panic!("Unexpected request for kvstore {:?}", request),
         };
 
