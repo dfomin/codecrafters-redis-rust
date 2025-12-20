@@ -234,6 +234,7 @@ impl KVStore {
             Request::Zrem(key, name) => {
                 ProcessResult::NonBlocking(RespType::int(self.zrem(&key, &name)))
             }
+            Request::Geoadd(_, _, _, _) => ProcessResult::NonBlocking(RespType::int(1)),
             _ => panic!("Unexpected request for kvstore {:?}", request),
         };
 

@@ -40,6 +40,7 @@ pub enum Request {
     Zcard(String),
     Zscore(String, String),
     Zrem(String, String),
+    Geoadd(String, f64, f64, String),
 }
 
 pub enum RequestType {
@@ -251,6 +252,15 @@ impl Request {
                 let key = array[1].to_string();
                 let name = array[2].to_string();
                 return Ok((Request::Zrem(key, name), data[..index].to_vec()));
+            } else if array.len() == 5 && array[0].to_lowercase() == "geoadd" {
+                let key = array[1].to_string();
+                let long = array[2].parse().unwrap();
+                let lat = array[3].parse().unwrap();
+                let name = array[4].to_string();
+                return Ok((
+                    Request::Geoadd(key, long, lat, name),
+                    data[..index].to_vec(),
+                ));
             } else {
                 let payload = std::str::from_utf8(&data)?;
                 return Err(Error::msg(format!("Unexpected input '{}'", payload)));

@@ -100,7 +100,8 @@ async fn process_request(
         | Request::Zrange(_, _, _)
         | Request::Zcard(_)
         | Request::Zscore(_, _)
-        | Request::Zrem(_, _) => {
+        | Request::Zrem(_, _)
+        | Request::Geoadd(_, _, _, _) => {
             if request.is_write() {
                 let result = kv_tx.send((RequestType::Single(request), sender)).await?;
                 processed_bytes += original_data.len();
