@@ -17,11 +17,11 @@ pub fn decode_geo(score: u64) -> (f64, f64) {
     let mut long = 0;
     let mut lat = 0;
     for i in 0..32 {
-        long |= ((1 << (2 * i)) & long_interleave) >> (2 * i);
-        lat |= ((1 << (2 * i)) & lat_interleave) >> (2 * i);
+        long |= ((1 << (2 * i)) & long_interleave) >> i;
+        lat |= ((1 << (2 * i)) & lat_interleave) >> i;
     }
     (
-        (((long as f64) / 2f64.powi(26)) * 360.0) - 180.0,
-        (((lat as f64) / 2f64.powi(26)) * (85.05112878 * 2.0)) - 85.05112878,
+        ((long as f64 + 0.5) * 360.0 / 2f64.powi(26)) - 180.0,
+        ((lat as f64 + 0.5) * (85.05112878 * 2.0) / 2f64.powi(26)) - 85.05112878,
     )
 }
