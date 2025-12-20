@@ -242,7 +242,7 @@ impl KVStore {
                 {
                     RespType::error(&format!("invalid longitude,latitude pair {},{}", long, lat))
                 } else {
-                    RespType::int(1)
+                    RespType::int(self.zadd(&key, 0.0, &name))
                 };
                 ProcessResult::NonBlocking(result)
             }
