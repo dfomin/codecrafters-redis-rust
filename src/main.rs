@@ -235,6 +235,15 @@ async fn process_request(
                 send_and_check(sender, RespType::array(vec![]).into())?
             }
         }
+        Request::Subscribe(name) => send_and_check(
+            sender,
+            RespType::array(vec![
+                RespType::bulk("subscribe"),
+                RespType::bulk(name),
+                RespType::int(1),
+            ])
+            .into(),
+        )?,
     }
     Ok((false, processed_bytes))
 }
