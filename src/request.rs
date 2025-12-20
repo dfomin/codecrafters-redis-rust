@@ -43,6 +43,7 @@ pub enum Request {
     Geoadd(String, f64, f64, String),
     Geopos(String, Vec<String>),
     Geodist(String, String, String),
+    Geosearch(String, f64, f64, f64),
 }
 
 pub enum RequestType {
@@ -274,6 +275,20 @@ impl Request {
                 let name1 = array[2].to_string();
                 let name2 = array[3].to_string();
                 return Ok((Request::Geodist(key, name1, name2), data[..index].to_vec()));
+            } else if array.len() == 8
+                && array[0].to_lowercase() == "geosearch"
+                && array[2].to_lowercase() == "fromlonlat"
+                && array[5].to_lowercase() == "byradius"
+                && array[7].to_lowercase() == "m"
+            {
+                let key = array[1].to_string();
+                let long = array[3].parse().unwrap();
+                let lat = array[4].parse().unwrap();
+                let radius = array[6].parse().unwrap();
+                return Ok((
+                    Request::Geosearch(key, long, lat, radius),
+                    data[..index].to_vec(),
+                ));
             } else {
                 let payload = std::str::from_utf8(&data)?;
                 return Err(Error::msg(format!("Unexpected input '{}'", payload)));

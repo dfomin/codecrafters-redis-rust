@@ -23,7 +23,7 @@ use crate::{
     request::{Request, RequestType},
     resp_types::{Array, BulkString, RespType},
     response::Message,
-    utils::{decode_geo, encode_geo},
+    utils::{decode_geo, distance, encode_geo},
 };
 
 enum ProcessResult {
@@ -266,6 +266,12 @@ impl KVStore {
             Request::Geodist(key, name1, name2) => {
                 let dist = self.geodist(&key, &name1, &name2);
                 ProcessResult::NonBlocking(RespType::bulk(dist.to_string()))
+            }
+            Request::Geosearch(key, long, lat, radius) => {
+                let results = self.geosearch(&key, long, lat, radius);
+                ProcessResult::NonBlocking(RespType::array(
+                    results.iter().map(|name| RespType::bulk(name)).collect(),
+                ))
             }
             _ => panic!("Unexpected request for kvstore {:?}", request),
         };
@@ -751,12 +757,26 @@ impl KVStore {
     fn geodist(&self, key: &str, name1: &str, name2: &str) -> f64 {
         let (long1, lat1) = self.geopos(key, name1).unwrap();
         let (long2, lat2) = self.geopos(key, name2).unwrap();
-        let diff_long = (long1 - long2) * PI / 180.0;
-        let diff_lat = (lat1 - lat2) * PI / 180.0;
-        let lat_rad1 = lat1 * PI / 180.0;
-        let lat_rad2 = lat2 * PI / 180.0;
-        let a = (diff_lat / 2.0).sin().powi(2)
-            + lat_rad1.cos() * lat_rad2.cos() * (diff_long / 2.0).sin().powi(2);
-        6372797.560856 * 2.0 * a.sqrt().asin()
+        distance(long1, lat1, long2, lat2)
+    }
+
+    fn geosearch(&self, key: &str, long: f64, lat: f64, radius: f64) -> Vec<String> {
+        if let Some(KVStoreData {
+            data: RedisType::Set(set),
+            ..
+        }) = self.store.get(key)
+        {
+            set.zrange(0, -1)
+                .iter()
+                .map(|name| (name, set.zscore(name)))
+                .filter(|(name, _)| {
+                    let (it_long, it_lat) = self.geopos(key, name).unwrap();
+                    distance(long, lat, it_long, it_lat) < radius
+                })
+                .map(|(name, _)| name.to_string())
+                .collect()
+        } else {
+            Vec::new()
+        }
     }
 }
