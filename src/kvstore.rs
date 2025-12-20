@@ -23,6 +23,7 @@ use crate::{
     request::{Request, RequestType},
     resp_types::{Array, BulkString, RespType},
     response::Message,
+    utils::encode_geo,
 };
 
 enum ProcessResult {
@@ -242,7 +243,8 @@ impl KVStore {
                 {
                     RespType::error(&format!("invalid longitude,latitude pair {},{}", long, lat))
                 } else {
-                    RespType::int(self.zadd(&key, 0.0, &name))
+                    let score = encode_geo(long, lat) as f64;
+                    RespType::int(self.zadd(&key, score, &name))
                 };
                 ProcessResult::NonBlocking(result)
             }

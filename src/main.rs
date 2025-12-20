@@ -8,6 +8,7 @@ mod redis_types;
 mod request;
 mod resp_types;
 mod response;
+mod utils;
 
 use std::{collections::HashMap, fs, time::Duration};
 
