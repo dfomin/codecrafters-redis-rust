@@ -41,6 +41,7 @@ pub enum Request {
     Zscore(String, String),
     Zrem(String, String),
     Geoadd(String, f64, f64, String),
+    Geopos(String, Vec<String>),
 }
 
 pub enum RequestType {
@@ -259,6 +260,12 @@ impl Request {
                 let name = array[4].to_string();
                 return Ok((
                     Request::Geoadd(key, long, lat, name),
+                    data[..index].to_vec(),
+                ));
+            } else if array.len() > 2 && array[0].to_lowercase() == "geopos" {
+                let key = array[1].to_string();
+                return Ok((
+                    Request::Geopos(key, array[2..].to_vec()),
                     data[..index].to_vec(),
                 ));
             } else {

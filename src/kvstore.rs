@@ -3,7 +3,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use clap::builder::styling::Reset;
 use tokio::{
     sync::{
         mpsc,
@@ -23,7 +22,7 @@ use crate::{
     request::{Request, RequestType},
     resp_types::{Array, BulkString, RespType},
     response::Message,
-    utils::encode_geo,
+    utils::{decode_geo, encode_geo},
 };
 
 enum ProcessResult {
@@ -230,7 +229,7 @@ impl KVStore {
             }
             Request::Zcard(key) => ProcessResult::NonBlocking(RespType::int(self.zcard(&key))),
             Request::Zscore(key, name) => ProcessResult::NonBlocking(RespType::BulkString(
-                BulkString(self.zscore(&key, &name)),
+                BulkString(self.zscore(&key, &name).map(|f| f.to_string())),
             )),
             Request::Zrem(key, name) => {
                 ProcessResult::NonBlocking(RespType::int(self.zrem(&key, &name)))
@@ -247,6 +246,22 @@ impl KVStore {
                     RespType::int(self.zadd(&key, score, &name))
                 };
                 ProcessResult::NonBlocking(result)
+            }
+            Request::Geopos(key, names) => {
+                let mut response = vec![];
+                for name in &names {
+                    let result = if let Some(score) = self.zscore(&key, &name) {
+                        let (long, lat) = decode_geo(score as u64);
+                        RespType::array(vec![
+                            RespType::bulk(long.to_string()),
+                            RespType::bulk(lat.to_string()),
+                        ])
+                    } else {
+                        RespType::Array(Array(None))
+                    };
+                    response.push(result);
+                }
+                ProcessResult::NonBlocking(RespType::array(response))
             }
             _ => panic!("Unexpected request for kvstore {:?}", request),
         };
@@ -691,13 +706,13 @@ impl KVStore {
         }
     }
 
-    fn zscore(&self, key: &str, name: &str) -> Option<String> {
+    fn zscore(&self, key: &str, name: &str) -> Option<f64> {
         if let Some(KVStoreData {
             data: RedisType::Set(set),
             ..
         }) = self.store.get(key)
         {
-            set.zscore(name).map(|f| f.to_string())
+            set.zscore(name)
         } else {
             None
         }
