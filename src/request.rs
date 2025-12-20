@@ -42,6 +42,7 @@ pub enum Request {
     Zrem(String, String),
     Geoadd(String, f64, f64, String),
     Geopos(String, Vec<String>),
+    Geodist(String, String, String),
 }
 
 pub enum RequestType {
@@ -268,6 +269,11 @@ impl Request {
                     Request::Geopos(key, array[2..].to_vec()),
                     data[..index].to_vec(),
                 ));
+            } else if array.len() == 4 && array[0].to_lowercase() == "geodist" {
+                let key = array[1].to_string();
+                let name1 = array[2].to_string();
+                let name2 = array[3].to_string();
+                return Ok((Request::Geodist(key, name1, name2), data[..index].to_vec()));
             } else {
                 let payload = std::str::from_utf8(&data)?;
                 return Err(Error::msg(format!("Unexpected input '{}'", payload)));

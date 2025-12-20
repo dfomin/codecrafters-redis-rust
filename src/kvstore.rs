@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
+    f64::consts::PI,
     time::{Duration, SystemTime},
 };
 
@@ -242,19 +243,18 @@ impl KVStore {
                 {
                     RespType::error(&format!("invalid longitude,latitude pair {},{}", long, lat))
                 } else {
-                    let score = encode_geo(long, lat) as f64;
-                    RespType::int(self.zadd(&key, score, &name))
+                    let added = self.geoadd(&key, long, lat, &name);
+                    RespType::int(added)
                 };
                 ProcessResult::NonBlocking(result)
             }
             Request::Geopos(key, names) => {
                 let mut response = vec![];
                 for name in &names {
-                    let result = if let Some(score) = self.zscore(&key, &name) {
-                        let (long, lat) = decode_geo(score as u64);
+                    let result = if let Some(pos) = self.geopos(&key, name) {
                         RespType::array(vec![
-                            RespType::bulk(long.to_string()),
-                            RespType::bulk(lat.to_string()),
+                            RespType::bulk(pos.0.to_string()),
+                            RespType::bulk(pos.1.to_string()),
                         ])
                     } else {
                         RespType::Array(Array(None))
@@ -262,6 +262,10 @@ impl KVStore {
                     response.push(result);
                 }
                 ProcessResult::NonBlocking(RespType::array(response))
+            }
+            Request::Geodist(key, name1, name2) => {
+                let dist = self.geodist(&key, &name1, &name2);
+                ProcessResult::NonBlocking(RespType::bulk(dist.to_string()))
             }
             _ => panic!("Unexpected request for kvstore {:?}", request),
         };
@@ -728,5 +732,31 @@ impl KVStore {
         } else {
             0
         }
+    }
+
+    fn geoadd(&mut self, key: &str, long: f64, lat: f64, name: &str) -> i64 {
+        let score = encode_geo(long, lat) as f64;
+        self.zadd(&key, score, &name)
+    }
+
+    fn geopos(&self, key: &str, name: &str) -> Option<(f64, f64)> {
+        if let Some(score) = self.zscore(&key, &name) {
+            let (long, lat) = decode_geo(score as u64);
+            Some((long, lat))
+        } else {
+            None
+        }
+    }
+
+    fn geodist(&self, key: &str, name1: &str, name2: &str) -> f64 {
+        let (long1, lat1) = self.geopos(key, name1).unwrap();
+        let (long2, lat2) = self.geopos(key, name2).unwrap();
+        let diff_long = (long1 - long2) * PI / 180.0;
+        let diff_lat = (lat1 - lat2) * PI / 180.0;
+        let lat_rad1 = lat1 * PI / 180.0;
+        let lat_rad2 = lat2 * PI / 180.0;
+        let a = (diff_lat / 2.0).sin().powi(2)
+            + lat_rad1.cos() * lat_rad2.cos() * (diff_long / 2.0).sin().powi(2);
+        6372797.560856 * 2.0 * a.sqrt().asin()
     }
 }
