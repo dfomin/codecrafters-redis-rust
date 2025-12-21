@@ -156,6 +156,7 @@ impl Connection {
                     return Ok(());
                 }
                 Request::Subscribe(_) => (),
+                Request::Publish(_, _) => (),
                 _ => {
                     let command = parse_array(&original_data, 1).unwrap().0[0].clone();
                     send_and_check(sender, RespType::error(&format!("Can't execute '{}': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context", command)).into())?;
@@ -353,6 +354,10 @@ impl Connection {
                     ])
                     .into(),
                 )?;
+            }
+            Request::Publish(name, message) => {
+                self.channels.insert(name.clone());
+                send_and_check(sender, RespType::int(self.channels.len() as i64).into())?;
             }
         }
         Ok(())

@@ -45,6 +45,7 @@ pub enum Request {
     Geodist(String, String, String),
     Geosearch(String, f64, f64, f64),
     Subscribe(String),
+    Publish(String, String),
 }
 
 pub enum RequestType {
@@ -293,6 +294,10 @@ impl Request {
             } else if array.len() == 2 && array[0].to_lowercase() == "subscribe" {
                 let name = array[1].to_string();
                 return Ok((Request::Subscribe(name), data[..index].to_vec()));
+            } else if array.len() == 3 && array[0].to_lowercase() == "publish" {
+                let name = array[1].to_string();
+                let message = array[2].to_string();
+                return Ok((Request::Publish(name, message), data[..index].to_vec()));
             } else {
                 let payload = std::str::from_utf8(&data)?;
                 return Err(Error::msg(format!("Unexpected input '{}'", payload)));
