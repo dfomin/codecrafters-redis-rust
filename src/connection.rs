@@ -66,7 +66,7 @@ pub struct Connection {
         mpsc::Sender<Vec<u8>>,
         Uuid,
     )>,
-    is_subscribed: bool,
+    subscriptions: HashSet<String>,
     write_tx: mpsc::Sender<Vec<u8>>,
 }
 
@@ -106,7 +106,7 @@ impl Connection {
             processed_bytes: 0,
             config,
             subscription_tx,
-            is_subscribed: false,
+            subscriptions: HashSet::new(),
             write_tx,
         };
         result
@@ -179,7 +179,7 @@ impl Connection {
         original_data: Vec<u8>,
         sender: oneshot::Sender<Message>,
     ) -> Result<()> {
-        if self.is_subscribed {
+        if !self.subscriptions.is_empty() {
             match request {
                 Request::Ping => {
                     sender
@@ -191,6 +191,7 @@ impl Connection {
                     return Ok(());
                 }
                 Request::Subscribe(_) => {}
+                Request::Unsubscribe(_) => {}
                 _ => {
                     let command = parse_array(&original_data, 1).unwrap().0[0].clone();
                     send_and_check(sender, RespType::error(&format!("Can't execute '{}': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context", command)).into())?;
@@ -376,15 +377,31 @@ impl Connection {
                     send_and_check(sender, RespType::array(vec![]).into())?
                 }
             }
-            Request::Subscribe(_) => {
-                self.is_subscribed = true;
+            Request::Subscribe(channel) => {
+                self.subscriptions.insert(channel.clone());
                 self.subscription_tx
-                    .send((request, sender, self.write_tx.clone(), self.client_id))
+                    .send((
+                        Request::Subscribe(channel),
+                        sender,
+                        self.write_tx.clone(),
+                        self.client_id,
+                    ))
                     .await?
             }
             Request::Publish(_, _) => {
                 self.subscription_tx
                     .send((request, sender, self.write_tx.clone(), self.client_id))
+                    .await?
+            }
+            Request::Unsubscribe(channel) => {
+                self.subscriptions.remove(&channel.clone());
+                self.subscription_tx
+                    .send((
+                        Request::Unsubscribe(channel),
+                        sender,
+                        self.write_tx.clone(),
+                        self.client_id,
+                    ))
                     .await?
             }
         }

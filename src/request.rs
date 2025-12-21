@@ -46,6 +46,7 @@ pub enum Request {
     Geosearch(String, f64, f64, f64),
     Subscribe(String),
     Publish(String, String),
+    Unsubscribe(String),
 }
 
 pub enum RequestType {
@@ -298,6 +299,9 @@ impl Request {
                 let name = array[1].to_string();
                 let message = array[2].to_string();
                 return Ok((Request::Publish(name, message), data[..index].to_vec()));
+            } else if array.len() == 2 && array[0].to_lowercase() == "unsubscribe" {
+                let name = array[1].to_string();
+                return Ok((Request::Unsubscribe(name), data[..index].to_vec()));
             } else {
                 let payload = std::str::from_utf8(&data)?;
                 return Err(Error::msg(format!("Unexpected input '{}'", payload)));

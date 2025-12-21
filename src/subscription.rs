@@ -1,13 +1,16 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::{
+    sync::{broadcast, mpsc, oneshot},
+    task::JoinHandle,
+};
 use uuid::Uuid;
 
 use crate::{request::Request, resp_types::RespType, response::Message};
 
 pub struct Subscription {
     channels: HashMap<String, broadcast::Sender<String>>,
-    clients: HashMap<Uuid, HashSet<String>>,
+    clients: HashMap<Uuid, HashMap<String, JoinHandle<()>>>,
     pub tx: mpsc::Sender<(
         Request,
         oneshot::Sender<Message>,
@@ -51,6 +54,17 @@ impl Subscription {
                     let result = self.publish(channel, message);
                     sender.send(RespType::int(result).into()).unwrap();
                 }
+                Request::Unsubscribe(channel) => {
+                    let result = self.unsubscribe(&channel, client_id);
+                    _ = sender.send(
+                        RespType::array(vec![
+                            RespType::bulk("unsubscribe"),
+                            RespType::bulk(channel),
+                            RespType::int(result),
+                        ])
+                        .into(),
+                    );
+                }
                 _ => panic!("Unexpected request for subscription {:?}", request),
             }
         }
@@ -67,24 +81,22 @@ impl Subscription {
             .entry(channel.to_string())
             .or_insert(broadcast::channel(1024).0);
         let mut rx = entry.subscribe();
-        {
-            let channel = channel.to_string();
-            tokio::spawn(async move {
-                while let Ok(message) = rx.recv().await {
-                    let bytes = RespType::array(vec![
-                        RespType::bulk("message"),
-                        RespType::bulk(channel.clone()),
-                        RespType::bulk(message),
-                    ])
-                    .to_bytes();
-                    _ = write_tx.send(bytes.to_vec()).await;
-                }
-            });
-        }
+        let channel_cloned = channel.to_string();
+        let handle = tokio::spawn(async move {
+            while let Ok(message) = rx.recv().await {
+                let bytes = RespType::array(vec![
+                    RespType::bulk("message"),
+                    RespType::bulk(&channel_cloned),
+                    RespType::bulk(message),
+                ])
+                .to_bytes();
+                _ = write_tx.send(bytes.to_vec()).await;
+            }
+        });
         self.clients
             .entry(client_id)
             .or_default()
-            .insert(channel.to_string());
+            .insert(channel.to_string(), handle);
         self.clients.get(&client_id).unwrap().len() as i64
     }
 
@@ -95,5 +107,14 @@ impl Subscription {
         } else {
             0
         }
+    }
+
+    fn unsubscribe(&mut self, channel: &str, client_id: Uuid) -> i64 {
+        if let Some(client_info) = self.clients.get_mut(&client_id) {
+            if let Some(handle) = client_info.remove(channel) {
+                handle.abort();
+            }
+        }
+        self.clients.get(&client_id).unwrap().len() as i64
     }
 }
