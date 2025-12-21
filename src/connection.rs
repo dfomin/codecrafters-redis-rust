@@ -52,6 +52,7 @@ pub struct Connection {
     stream: TcpStream,
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
     replica_tx: broadcast::Sender<ReplicaCommunication>,
+    replica_rx: Option<broadcast::Receiver<ReplicaCommunication>>,
     is_replica: bool,
     is_connection_to_master: bool,
     transaction_context: Option<Vec<(Request, Vec<u8>)>>,
@@ -72,6 +73,7 @@ impl Connection {
             stream,
             kv_tx,
             replica_tx,
+            replica_rx: None,
             is_replica,
             is_connection_to_master: false,
             transaction_context: None,
@@ -128,6 +130,7 @@ impl Connection {
             kv_tx,
             stream,
             replica_tx,
+            replica_rx: None,
             is_replica,
             is_connection_to_master: true,
             transaction_context: None,
@@ -142,12 +145,23 @@ impl Connection {
         request: Request,
         original_data: Vec<u8>,
         sender: oneshot::Sender<Message>,
-    ) -> Result<bool> {
+    ) -> Result<()> {
+        if !self.channels.is_empty() {
+            match request {
+                Request::Ping | Request::Subscribe(_) => (),
+                _ => {
+                    let command = parse_array(&original_data, 1).unwrap().0[0].clone();
+                    send_and_check(sender, RespType::error(&format!("Can't execute '{}': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context", command)).into())?;
+                    return Ok(());
+                }
+            }
+        }
+
         if let Some(requests) = self.transaction_context.as_mut() {
             if !matches!(request, Request::Exec) && !matches!(request, Request::Discard) {
                 requests.push((request, original_data));
                 send_and_check(sender, RespType::simple("QUEUED").into())?;
-                return Ok(false);
+                return Ok(());
             }
         }
 
@@ -252,7 +266,9 @@ impl Connection {
                         content,
                     ),
                 )?;
-                return Ok(true);
+
+                self.replica_rx = Some(self.replica_tx.subscribe());
+                return Ok(());
             }
             Request::Ack => {
                 let data = RespType::array(vec![
@@ -332,7 +348,7 @@ impl Connection {
                 )?;
             }
         }
-        Ok(false)
+        Ok(())
     }
 
     async fn write_response(&mut self, message: Message) -> Result<()> {
@@ -350,10 +366,9 @@ impl Connection {
     }
 
     pub async fn handle_connection(&mut self) -> Result<()> {
-        let mut replica_rx: Option<broadcast::Receiver<ReplicaCommunication>> = None;
         let mut data: Vec<u8> = Vec::new();
         loop {
-            if let Some(replica_rx) = &mut replica_rx {
+            if let Some(replica_rx) = self.replica_rx.as_mut() {
                 let ReplicaCommunication { data, channel } = replica_rx.recv().await?;
                 self.stream.write_all(&data).await?;
                 if let Some((channel, timeout)) = channel {
@@ -389,14 +404,10 @@ impl Connection {
                 let should_reply = request.should_reply();
                 let processed_write_data = original_data.len();
                 data.drain(..original_data.len());
-                let psync = self
-                    .process_request(request, original_data, tx_client)
+                self.process_request(request, original_data, tx_client)
                     .await?;
                 if self.is_connection_to_master {
                     self.processed_bytes += processed_write_data;
-                }
-                if psync {
-                    replica_rx = Some(self.replica_tx.subscribe());
                 }
                 if !self.is_connection_to_master || should_reply {
                     self.write_response(rx_client.await?).await?
