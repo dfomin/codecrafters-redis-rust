@@ -148,7 +148,14 @@ impl Connection {
     ) -> Result<()> {
         if !self.channels.is_empty() {
             match request {
-                Request::Ping | Request::Subscribe(_) => (),
+                Request::Ping => {
+                    send_and_check(
+                        sender,
+                        RespType::array(vec![RespType::bulk("pong"), RespType::bulk("")]).into(),
+                    )?;
+                    return Ok(());
+                }
+                Request::Subscribe(_) => (),
                 _ => {
                     let command = parse_array(&original_data, 1).unwrap().0[0].clone();
                     send_and_check(sender, RespType::error(&format!("Can't execute '{}': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context", command)).into())?;
