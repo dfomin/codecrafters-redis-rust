@@ -1,4 +1,8 @@
-use std::{collections::HashMap, fs, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    time::Duration,
+};
 
 use anyhow::{anyhow, Result};
 use bytes::BytesMut;
@@ -53,6 +57,7 @@ pub struct Connection {
     transaction_context: Option<Vec<(Request, Vec<u8>)>>,
     processed_bytes: usize,
     config: HashMap<String, String>,
+    channels: HashSet<String>,
 }
 
 impl Connection {
@@ -72,6 +77,7 @@ impl Connection {
             transaction_context: None,
             processed_bytes: 0,
             config,
+            channels: HashSet::new(),
         }
     }
 
@@ -127,6 +133,7 @@ impl Connection {
             transaction_context: None,
             processed_bytes: 0,
             config,
+            channels: HashSet::new(),
         })
     }
 
@@ -312,15 +319,18 @@ impl Connection {
                     send_and_check(sender, RespType::array(vec![]).into())?
                 }
             }
-            Request::Subscribe(name) => send_and_check(
-                sender,
-                RespType::array(vec![
-                    RespType::bulk("subscribe"),
-                    RespType::bulk(name),
-                    RespType::int(1),
-                ])
-                .into(),
-            )?,
+            Request::Subscribe(name) => {
+                self.channels.insert(name.clone());
+                send_and_check(
+                    sender,
+                    RespType::array(vec![
+                        RespType::bulk("subscribe"),
+                        RespType::bulk(name),
+                        RespType::int(self.channels.len() as i64),
+                    ])
+                    .into(),
+                )?;
+            }
         }
         Ok(false)
     }
