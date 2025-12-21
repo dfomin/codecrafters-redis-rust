@@ -8,10 +8,11 @@ use anyhow::{anyhow, Result};
 use bytes::BytesMut;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    net::{tcp::OwnedReadHalf, TcpStream},
     sync::{broadcast, mpsc, oneshot},
     time,
 };
+use uuid::Uuid;
 
 use crate::{
     request::{Request, RequestType},
@@ -49,7 +50,8 @@ fn send_and_check(sender: oneshot::Sender<Message>, response: Message) -> Result
 }
 
 pub struct Connection {
-    stream: TcpStream,
+    client_id: Uuid,
+    stream: OwnedReadHalf,
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
     replica_tx: broadcast::Sender<ReplicaCommunication>,
     replica_rx: Option<broadcast::Receiver<ReplicaCommunication>>,
@@ -58,7 +60,14 @@ pub struct Connection {
     transaction_context: Option<Vec<(Request, Vec<u8>)>>,
     processed_bytes: usize,
     config: HashMap<String, String>,
-    channels: HashSet<String>,
+    subscription_tx: mpsc::Sender<(
+        Request,
+        oneshot::Sender<Message>,
+        mpsc::Sender<Vec<u8>>,
+        Uuid,
+    )>,
+    is_subscribed: bool,
+    write_tx: mpsc::Sender<Vec<u8>>,
 }
 
 impl Connection {
@@ -67,20 +76,40 @@ impl Connection {
         kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
         replica_tx: broadcast::Sender<ReplicaCommunication>,
         is_replica: bool,
+        is_connection_to_master: bool,
         config: HashMap<String, String>,
+        subscription_tx: mpsc::Sender<(
+            Request,
+            oneshot::Sender<Message>,
+            mpsc::Sender<Vec<u8>>,
+            Uuid,
+        )>,
     ) -> Self {
-        Self {
-            stream,
+        let (reader, mut writer) = stream.into_split();
+
+        let (write_tx, mut write_rx) = mpsc::channel::<Vec<u8>>(32);
+        tokio::spawn(async move {
+            while let Some(buf) = write_rx.recv().await {
+                writer.write_all(&buf).await.unwrap();
+            }
+        });
+
+        let result = Self {
+            client_id: Uuid::new_v4(),
+            stream: reader,
             kv_tx,
             replica_tx,
             replica_rx: None,
             is_replica,
-            is_connection_to_master: false,
+            is_connection_to_master,
             transaction_context: None,
             processed_bytes: 0,
             config,
-            channels: HashSet::new(),
-        }
+            subscription_tx,
+            is_subscribed: false,
+            write_tx,
+        };
+        result
     }
 
     pub async fn connect_to_master(
@@ -90,10 +119,17 @@ impl Connection {
         kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
         replica_tx: broadcast::Sender<ReplicaCommunication>,
         config: HashMap<String, String>,
+        subscription_tx: mpsc::Sender<(
+            Request,
+            oneshot::Sender<Message>,
+            mpsc::Sender<Vec<u8>>,
+            Uuid,
+        )>,
     ) -> Result<Self> {
         let mut stream = TcpStream::connect(master).await?;
+
         RespType::array(vec![RespType::bulk("PING")])
-            .write_to(&mut stream)
+            .write_to_stream(&mut stream)
             .await?;
         Self::receive_response(&mut stream, b"+PONG\r\n".len()).await?;
         RespType::array(vec![
@@ -101,7 +137,7 @@ impl Connection {
             RespType::bulk("listening-port"),
             RespType::bulk(port.to_string()),
         ])
-        .write_to(&mut stream)
+        .write_to_stream(&mut stream)
         .await?;
         Self::receive_response(&mut stream, b"+OK\r\n".len()).await?;
         RespType::array(vec![
@@ -109,7 +145,7 @@ impl Connection {
             RespType::bulk("capa"),
             RespType::bulk("psync2"),
         ])
-        .write_to(&mut stream)
+        .write_to_stream(&mut stream)
         .await?;
         Self::receive_response(&mut stream, b"+OK\r\n".len()).await?;
         RespType::array(vec![
@@ -117,7 +153,7 @@ impl Connection {
             RespType::bulk("?"),
             RespType::bulk("-1"),
         ])
-        .write_to(&mut stream)
+        .write_to_stream(&mut stream)
         .await?;
         Self::receive_response(
             &mut stream,
@@ -126,18 +162,15 @@ impl Connection {
         .await?;
         Self::receive_response(&mut stream, 93).await?;
 
-        Ok(Self {
-            kv_tx,
+        Ok(Self::new(
             stream,
+            kv_tx,
             replica_tx,
-            replica_rx: None,
             is_replica,
-            is_connection_to_master: true,
-            transaction_context: None,
-            processed_bytes: 0,
+            true,
             config,
-            channels: HashSet::new(),
-        })
+            subscription_tx,
+        ))
     }
 
     async fn process_request(
@@ -146,17 +179,18 @@ impl Connection {
         original_data: Vec<u8>,
         sender: oneshot::Sender<Message>,
     ) -> Result<()> {
-        if !self.channels.is_empty() {
+        if self.is_subscribed {
             match request {
                 Request::Ping => {
-                    send_and_check(
-                        sender,
-                        RespType::array(vec![RespType::bulk("pong"), RespType::bulk("")]).into(),
-                    )?;
+                    sender
+                        .send(
+                            RespType::array(vec![RespType::bulk("pong"), RespType::bulk("")])
+                                .into(),
+                        )
+                        .unwrap();
                     return Ok(());
                 }
-                Request::Subscribe(_) => (),
-                Request::Publish(_, _) => (),
+                Request::Subscribe(_) => {}
                 _ => {
                     let command = parse_array(&original_data, 1).unwrap().0[0].clone();
                     send_and_check(sender, RespType::error(&format!("Can't execute '{}': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context", command)).into())?;
@@ -274,7 +308,6 @@ impl Connection {
                         content,
                     ),
                 )?;
-
                 self.replica_rx = Some(self.replica_tx.subscribe());
                 return Ok(());
             }
@@ -343,38 +376,19 @@ impl Connection {
                     send_and_check(sender, RespType::array(vec![]).into())?
                 }
             }
-            Request::Subscribe(name) => {
-                self.channels.insert(name.clone());
-                send_and_check(
-                    sender,
-                    RespType::array(vec![
-                        RespType::bulk("subscribe"),
-                        RespType::bulk(name),
-                        RespType::int(self.channels.len() as i64),
-                    ])
-                    .into(),
-                )?;
+            Request::Subscribe(_) => {
+                self.is_subscribed = true;
+                self.subscription_tx
+                    .send((request, sender, self.write_tx.clone(), self.client_id))
+                    .await?
             }
-            Request::Publish(name, message) => {
-                self.channels.insert(name.clone());
-                send_and_check(sender, RespType::int(self.channels.len() as i64).into())?;
+            Request::Publish(_, _) => {
+                self.subscription_tx
+                    .send((request, sender, self.write_tx.clone(), self.client_id))
+                    .await?
             }
         }
         Ok(())
-    }
-
-    async fn write_response(&mut self, message: Message) -> Result<()> {
-        match message {
-            Message::Resp(response) => {
-                response.write_to(&mut self.stream).await?;
-                Ok(())
-            }
-            Message::Raw(response, content) => {
-                response.write_to(&mut self.stream).await?;
-                self.stream.write(&content).await?;
-                Ok(())
-            }
-        }
     }
 
     pub async fn handle_connection(&mut self) -> Result<()> {
@@ -382,7 +396,7 @@ impl Connection {
         loop {
             if let Some(replica_rx) = self.replica_rx.as_mut() {
                 let ReplicaCommunication { data, channel } = replica_rx.recv().await?;
-                self.stream.write_all(&data).await?;
+                self.write_tx.send(data).await?;
                 if let Some((channel, timeout)) = channel {
                     let mut buffer = [0u8; 1024];
                     match time::timeout(
@@ -424,6 +438,20 @@ impl Connection {
                 if !self.is_connection_to_master || should_reply {
                     self.write_response(rx_client.await?).await?
                 }
+            }
+        }
+    }
+
+    async fn write_response(&mut self, message: Message) -> Result<()> {
+        match message {
+            Message::Resp(response) => {
+                self.write_tx.send(response.to_bytes().to_vec()).await?;
+                Ok(())
+            }
+            Message::Raw(response, content) => {
+                self.write_tx.send(response.to_bytes().to_vec()).await?;
+                self.write_tx.send(content).await?;
+                Ok(())
             }
         }
     }

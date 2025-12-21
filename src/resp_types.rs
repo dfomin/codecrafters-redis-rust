@@ -1,6 +1,9 @@
 use anyhow::{Error, Result};
 use bytes::BytesMut;
-use tokio::{io::AsyncWriteExt, net::TcpStream};
+use tokio::{
+    io::AsyncWriteExt,
+    net::{tcp::OwnedWriteHalf, TcpStream},
+};
 
 #[derive(Debug, Clone)]
 pub struct Integer(pub i64);
@@ -51,6 +54,12 @@ impl RespType {
         Self::Array(Array(Some(v)))
     }
 
+    pub fn to_bytes(&self) -> BytesMut {
+        let mut buf = BytesMut::new();
+        self.write_bytes(&mut buf);
+        buf
+    }
+
     pub fn write_bytes(&self, buf: &mut BytesMut) {
         match self {
             Self::Integer(value) => buf.extend_from_slice(format!(":{}\r\n", value.0).as_bytes()),
@@ -78,9 +87,8 @@ impl RespType {
         }
     }
 
-    pub async fn write_to(self, socket: &mut TcpStream) -> Result<()> {
-        let mut buf = BytesMut::new();
-        self.write_bytes(&mut buf);
+    pub async fn write_to_stream(self, socket: &mut TcpStream) -> Result<()> {
+        let buf = self.to_bytes();
         socket.write_all(&buf).await.map_err(Error::from)
     }
 }

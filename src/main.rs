@@ -9,6 +9,7 @@ mod redis_types;
 mod request;
 mod resp_types;
 mod response;
+mod subscription;
 mod utils;
 
 use std::collections::HashMap;
@@ -17,7 +18,9 @@ use anyhow::Result;
 use clap::Parser;
 use tokio::{net::TcpListener, sync::broadcast};
 
-use crate::{connection::Connection, kvstore::KVStore, persistence::load_rdb};
+use crate::{
+    connection::Connection, kvstore::KVStore, persistence::load_rdb, subscription::Subscription,
+};
 
 #[derive(Parser, Debug)]
 struct Args {
@@ -64,38 +67,55 @@ async fn main() -> Result<()> {
     let kv_tx = store.tx.clone();
     tokio::spawn(async move { store.process().await });
 
-    let kv_tx_for_replica = kv_tx.clone();
-    let replica_tx_for_replica = replica_tx.clone();
+    let mut subscription = Subscription::new();
 
-    let cloned_config = config.clone();
-    tokio::spawn(async move {
-        if let Some(master) = master {
-            Connection::connect_to_master(
-                &master,
-                port,
-                is_replica,
-                kv_tx_for_replica,
-                replica_tx_for_replica,
-                cloned_config,
-            )
-            .await
-            .expect("Connection to master is successful")
-            .handle_connection()
-            .await
-            .expect("Connection to master is successful")
-        }
-    });
+    let subscription_tx = subscription.tx.clone();
+    tokio::spawn(async move { subscription.process().await });
+
+    {
+        let kv_tx = kv_tx.clone();
+        let replica_tx = replica_tx.clone();
+        let config = config.clone();
+        let subscription_tx = subscription_tx.clone();
+        tokio::spawn(async move {
+            if let Some(master) = master {
+                Connection::connect_to_master(
+                    &master,
+                    port,
+                    is_replica,
+                    kv_tx,
+                    replica_tx,
+                    config,
+                    subscription_tx,
+                )
+                .await
+                .expect("Connection to master is successful")
+                .handle_connection()
+                .await
+                .expect("Connection to master is successful")
+            }
+        });
+    }
 
     loop {
         let (stream, _) = listener.accept().await?;
         let kv_tx = kv_tx.clone();
         let replica_tx = replica_tx.clone();
         let config = config.clone();
+        let subscription_tx = subscription_tx.clone();
         tokio::spawn(async move {
-            Connection::new(stream, kv_tx, replica_tx, is_replica, config)
-                .handle_connection()
-                .await
-                .expect("Connection is handled correctly");
+            Connection::new(
+                stream,
+                kv_tx,
+                replica_tx,
+                is_replica,
+                false,
+                config,
+                subscription_tx,
+            )
+            .handle_connection()
+            .await
+            .expect("Connection is handled correctly");
         });
     }
 }
