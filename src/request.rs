@@ -49,6 +49,7 @@ pub enum Request {
     Unsubscribe(String),
     Whoami,
     Getuser(String),
+    Setuser(String, String),
 }
 
 pub enum RequestType {
@@ -315,6 +316,14 @@ impl Request {
             {
                 return Ok((
                     Request::Getuser(array[2].to_string()),
+                    data[..index].to_vec(),
+                ));
+            } else if array.len() == 4
+                && array[0].to_lowercase() == "acl"
+                && array[1].to_lowercase() == "setuser"
+            {
+                return Ok((
+                    Request::Setuser(array[2].to_string(), array[3].to_string()),
                     data[..index].to_vec(),
                 ));
             } else {

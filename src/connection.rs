@@ -18,6 +18,7 @@ use crate::{
     request::{Request, RequestType},
     resp_types::{parse_array, RespType},
     response::Message,
+    utils::sha256,
 };
 
 #[derive(Clone)]
@@ -49,9 +50,14 @@ fn send_and_check(sender: oneshot::Sender<Message>, response: Message) -> Result
     Ok(())
 }
 
+#[derive(Default)]
+struct UserFlags {
+    passwords: HashSet<String>,
+}
+
 pub struct Connection {
     client_id: Uuid,
-    username: String,
+    users: HashMap<String, UserFlags>,
     stream: OwnedReadHalf,
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
     replica_tx: broadcast::Sender<ReplicaCommunication>,
@@ -95,9 +101,12 @@ impl Connection {
             }
         });
 
+        let mut users = HashMap::new();
+        users.insert("default".to_string(), UserFlags::default());
+
         let result = Self {
             client_id: Uuid::new_v4(),
-            username: String::from("default"),
+            users,
             stream: reader,
             kv_tx,
             replica_tx,
@@ -406,17 +415,42 @@ impl Connection {
                     ))
                     .await?
             }
-            Request::Whoami => send_and_check(sender, RespType::bulk(&self.username).into())?,
-            Request::Getuser(_) => send_and_check(
-                sender,
-                RespType::array(vec![
-                    RespType::bulk("flags"),
-                    RespType::array(vec![RespType::bulk("nopass")]),
-                    RespType::bulk("passwords"),
-                    RespType::array(vec![]),
-                ])
-                .into(),
-            )?,
+            Request::Whoami => send_and_check(sender, RespType::bulk("default").into())?,
+            Request::Getuser(name) => {
+                let passwords = self
+                    .users
+                    .get(&name)
+                    .map(|flags| flags.passwords.iter().cloned().collect::<Vec<String>>())
+                    .unwrap_or_default();
+                send_and_check(
+                    sender,
+                    RespType::array(vec![
+                        RespType::bulk("flags"),
+                        RespType::array(if passwords.is_empty() {
+                            vec![RespType::bulk("nopass")]
+                        } else {
+                            vec![]
+                        }),
+                        RespType::bulk("passwords"),
+                        RespType::array(passwords.into_iter().map(|p| RespType::bulk(p)).collect()),
+                    ])
+                    .into(),
+                )?
+            }
+            Request::Setuser(name, command) => {
+                if let Some(user_flags) = self.users.get_mut(&name) {
+                    if !command.is_empty() && command.as_bytes()[0] == b'>' {
+                        user_flags
+                            .passwords
+                            .insert(sha256(&command.chars().skip(1).collect::<String>()));
+                        send_and_check(sender, RespType::simple("OK").into())?
+                    } else {
+                        send_and_check(sender, RespType::error("unsupported command").into())?
+                    }
+                } else {
+                    send_and_check(sender, RespType::error("user not found").into())?
+                }
+            }
         }
         Ok(())
     }
