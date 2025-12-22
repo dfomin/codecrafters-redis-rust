@@ -407,6 +407,10 @@ impl Connection {
                     .await?
             }
             Request::Whoami => send_and_check(sender, RespType::bulk(&self.username).into())?,
+            Request::Getuser(_) => send_and_check(
+                sender,
+                RespType::array(vec![RespType::bulk("flags"), RespType::array(vec![])]).into(),
+            )?,
         }
         Ok(())
     }
