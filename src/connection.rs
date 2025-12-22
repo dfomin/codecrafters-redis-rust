@@ -15,10 +15,10 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    auth::AuthRequest,
     request::{Request, RequestType},
     resp_types::{parse_array, RespType},
     response::Message,
-    utils::sha256,
 };
 
 #[derive(Clone)]
@@ -50,14 +50,8 @@ fn send_and_check(sender: oneshot::Sender<Message>, response: Message) -> Result
     Ok(())
 }
 
-#[derive(Default)]
-struct UserFlags {
-    passwords: HashSet<String>,
-}
-
 pub struct Connection {
     client_id: Uuid,
-    users: HashMap<String, UserFlags>,
     stream: OwnedReadHalf,
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
     replica_tx: broadcast::Sender<ReplicaCommunication>,
@@ -75,10 +69,12 @@ pub struct Connection {
     )>,
     subscriptions: HashSet<String>,
     write_tx: mpsc::Sender<Vec<u8>>,
+    auth_tx: mpsc::Sender<AuthRequest>,
+    is_authenticated: bool,
 }
 
 impl Connection {
-    pub fn new(
+    pub async fn new(
         stream: TcpStream,
         kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
         replica_tx: broadcast::Sender<ReplicaCommunication>,
@@ -91,6 +87,7 @@ impl Connection {
             mpsc::Sender<Vec<u8>>,
             Uuid,
         )>,
+        auth_tx: mpsc::Sender<AuthRequest>,
     ) -> Self {
         let (reader, mut writer) = stream.into_split();
 
@@ -101,12 +98,18 @@ impl Connection {
             }
         });
 
-        let mut users = HashMap::new();
-        users.insert("default".to_string(), UserFlags::default());
+        let (tx, rx) = oneshot::channel();
+        auth_tx
+            .send(AuthRequest::AuthRequest(
+                Request::Auth("default".to_string(), String::new()),
+                tx,
+            ))
+            .await
+            .unwrap();
+        let is_authenticated = rx.await.unwrap();
 
         let result = Self {
             client_id: Uuid::new_v4(),
-            users,
             stream: reader,
             kv_tx,
             replica_tx,
@@ -119,6 +122,8 @@ impl Connection {
             subscription_tx,
             subscriptions: HashSet::new(),
             write_tx,
+            auth_tx,
+            is_authenticated,
         };
         result
     }
@@ -136,6 +141,7 @@ impl Connection {
             mpsc::Sender<Vec<u8>>,
             Uuid,
         )>,
+        auth_tx: mpsc::Sender<AuthRequest>,
     ) -> Result<Self> {
         let mut stream = TcpStream::connect(master).await?;
 
@@ -181,7 +187,9 @@ impl Connection {
             true,
             config,
             subscription_tx,
-        ))
+            auth_tx,
+        )
+        .await)
     }
 
     async fn process_request(
@@ -205,10 +213,18 @@ impl Connection {
                 Request::Unsubscribe(_) => {}
                 _ => {
                     let command = parse_array(&original_data, 1).unwrap().0[0].clone();
-                    send_and_check(sender, RespType::error(&format!("Can't execute '{}': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context", command)).into())?;
+                    send_and_check(sender, RespType::error(&format!("ERR Can't execute '{}': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context", command)).into())?;
                     return Ok(());
                 }
             }
+        }
+
+        if !self.is_authenticated && !matches!(request, Request::Auth(_, _)) {
+            send_and_check(
+                sender,
+                RespType::error("NOAUTH Authentication required.").into(),
+            )?;
+            return Ok(());
         }
 
         if let Some(requests) = self.transaction_context.as_mut() {
@@ -283,14 +299,14 @@ impl Connection {
                         }
                     }
                 } else {
-                    send_and_check(sender, RespType::error("EXEC without MULTI").into())?
+                    send_and_check(sender, RespType::error("ERR EXEC without MULTI").into())?
                 }
             }
             Request::Discard => {
                 if let Some(_) = self.transaction_context.take() {
                     send_and_check(sender, RespType::simple("OK").into())?
                 } else {
-                    send_and_check(sender, RespType::error("DISCARD without MULTI").into())?
+                    send_and_check(sender, RespType::error("ERR DISCARD without MULTI").into())?
                 }
             }
             Request::Type(key) => {
@@ -416,54 +432,21 @@ impl Connection {
                     .await?
             }
             Request::Whoami => send_and_check(sender, RespType::bulk("default").into())?,
-            Request::Getuser(name) => {
-                let passwords = self
-                    .users
-                    .get(&name)
-                    .map(|flags| flags.passwords.iter().cloned().collect::<Vec<String>>())
-                    .unwrap_or_default();
-                send_and_check(
-                    sender,
-                    RespType::array(vec![
-                        RespType::bulk("flags"),
-                        RespType::array(if passwords.is_empty() {
-                            vec![RespType::bulk("nopass")]
-                        } else {
-                            vec![]
-                        }),
-                        RespType::bulk("passwords"),
-                        RespType::array(passwords.into_iter().map(|p| RespType::bulk(p)).collect()),
-                    ])
-                    .into(),
-                )?
+            Request::Getuser(_) | Request::Setuser(_, _) => {
+                self.auth_tx
+                    .send(AuthRequest::NormalRequest(request, sender))
+                    .await?
             }
-            Request::Setuser(name, command) => {
-                if let Some(user_flags) = self.users.get_mut(&name) {
-                    if !command.is_empty() && command.as_bytes()[0] == b'>' {
-                        user_flags
-                            .passwords
-                            .insert(sha256(&command.chars().skip(1).collect::<String>()));
-                        send_and_check(sender, RespType::simple("OK").into())?
-                    } else {
-                        send_and_check(sender, RespType::error("unsupported command").into())?
-                    }
-                } else {
-                    send_and_check(sender, RespType::error("user not found").into())?
-                }
-            }
-            Request::Auth(name, password) => {
-                if let Some(user_flags) = self.users.get(&name) {
-                    if user_flags.passwords.contains(&sha256(&password)) {
-                        send_and_check(sender, RespType::simple("OK").into())?
-                    } else {
-                        send_and_check(
-                            sender,
-                            RespType::error(
-                                "WRONGPASS invalid username-password pair or user is disabled.",
-                            )
-                            .into(),
-                        )?
-                    }
+            Request::Auth(_, _) => {
+                let (tx, rx) = oneshot::channel();
+                self.auth_tx
+                    .send(AuthRequest::AuthRequest(request, tx))
+                    .await
+                    .unwrap();
+                let result = rx.await.unwrap();
+                if result {
+                    self.is_authenticated = true;
+                    send_and_check(sender, RespType::simple("OK").into())?
                 } else {
                     send_and_check(
                         sender,

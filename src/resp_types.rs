@@ -67,11 +67,7 @@ impl RespType {
                 buf.extend_from_slice(format!("+{}\r\n", string.0).as_bytes())
             }
             Self::SimpleError(string) => {
-                if string.0.contains("WRONGPASS") {
-                    buf.extend_from_slice(format!("-{}\r\n", string.0).as_bytes())
-                } else {
-                    buf.extend_from_slice(format!("-ERR {}\r\n", string.0).as_bytes())
-                }
+                buf.extend_from_slice(format!("-{}\r\n", string.0).as_bytes())
             }
             Self::BulkString(BulkString(Some(string))) => {
                 buf.extend_from_slice(format!("${}\r\n{}\r\n", string.len(), string).as_bytes());

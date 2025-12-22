@@ -1,3 +1,4 @@
+mod auth;
 mod connection;
 mod kvstore;
 mod persistence;
@@ -19,7 +20,8 @@ use clap::Parser;
 use tokio::{net::TcpListener, sync::broadcast};
 
 use crate::{
-    connection::Connection, kvstore::KVStore, persistence::load_rdb, subscription::Subscription,
+    auth::Auth, connection::Connection, kvstore::KVStore, persistence::load_rdb,
+    subscription::Subscription,
 };
 
 #[derive(Parser, Debug)]
@@ -63,20 +65,23 @@ async fn main() -> Result<()> {
     }
 
     let mut store = KVStore::from(store_data);
-
     let kv_tx = store.tx.clone();
     tokio::spawn(async move { store.process().await });
 
     let mut subscription = Subscription::new();
-
     let subscription_tx = subscription.tx.clone();
     tokio::spawn(async move { subscription.process().await });
+
+    let mut auth = Auth::new();
+    let auth_tx = auth.tx.clone();
+    tokio::spawn(async move { auth.process().await });
 
     {
         let kv_tx = kv_tx.clone();
         let replica_tx = replica_tx.clone();
         let config = config.clone();
         let subscription_tx = subscription_tx.clone();
+        let auth_tx = auth_tx.clone();
         tokio::spawn(async move {
             if let Some(master) = master {
                 Connection::connect_to_master(
@@ -87,6 +92,7 @@ async fn main() -> Result<()> {
                     replica_tx,
                     config,
                     subscription_tx,
+                    auth_tx,
                 )
                 .await
                 .expect("Connection to master is successful")
@@ -103,6 +109,7 @@ async fn main() -> Result<()> {
         let replica_tx = replica_tx.clone();
         let config = config.clone();
         let subscription_tx = subscription_tx.clone();
+        let auth_tx = auth_tx.clone();
         tokio::spawn(async move {
             Connection::new(
                 stream,
@@ -112,7 +119,9 @@ async fn main() -> Result<()> {
                 false,
                 config,
                 subscription_tx,
+                auth_tx,
             )
+            .await
             .handle_connection()
             .await
             .expect("Connection is handled correctly");

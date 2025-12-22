@@ -114,13 +114,13 @@ impl RedisStream {
         let default_stream_id = StreamId::default();
         match (id_state, last) {
             (StreamIdState::Complete(id), _) if id == default_stream_id => {
-                let message = "The ID specified in XADD must be greater than 0-0";
+                let message = "ERR The ID specified in XADD must be greater than 0-0";
                 Err(message.to_string())
             }
             (StreamIdState::Complete(id), None) => Ok(id),
             (StreamIdState::Complete(id), Some(last)) => {
                 if last.id >= id {
-                    let message = "The ID specified in XADD is equal or smaller than the target stream top item";
+                    let message = "ERR The ID specified in XADD is equal or smaller than the target stream top item";
                     Err(message.to_string())
                 } else {
                     Ok(id)
@@ -132,7 +132,7 @@ impl RedisStream {
             }),
             (StreamIdState::OnlySequence(milliseconds_time), Some(last)) => {
                 if last.id.milliseconds_time > milliseconds_time {
-                    let message = "The ID specified in XADD is equal or smaller than the target stream top item";
+                    let message = "ERR The ID specified in XADD is equal or smaller than the target stream top item";
                     Err(message.to_string())
                 } else if last.id.milliseconds_time == milliseconds_time {
                     Ok(StreamId {

@@ -203,7 +203,7 @@ impl KVStore {
                     ProcessResult::NonBlocking(RespType::int(value))
                 } else {
                     ProcessResult::NonBlocking(RespType::error(
-                        "value is not an integer or out of range",
+                        "ERR value is not an integer or out of range",
                     ))
                 }
             }
@@ -235,16 +235,16 @@ impl KVStore {
                 ProcessResult::NonBlocking(RespType::int(self.zrem(&key, &name)))
             }
             Request::Geoadd(key, long, lat, name) => {
-                let result = if long < -180.0
-                    || long > 180.0
-                    || lat < -85.05112878
-                    || lat > 85.05112878
-                {
-                    RespType::error(&format!("invalid longitude,latitude pair {},{}", long, lat))
-                } else {
-                    let added = self.geoadd(&key, long, lat, &name);
-                    RespType::int(added)
-                };
+                let result =
+                    if long < -180.0 || long > 180.0 || lat < -85.05112878 || lat > 85.05112878 {
+                        RespType::error(&format!(
+                            "ERR invalid longitude,latitude pair {},{}",
+                            long, lat
+                        ))
+                    } else {
+                        let added = self.geoadd(&key, long, lat, &name);
+                        RespType::int(added)
+                    };
                 ProcessResult::NonBlocking(result)
             }
             Request::Geopos(key, names) => {
