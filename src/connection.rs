@@ -451,6 +451,29 @@ impl Connection {
                     send_and_check(sender, RespType::error("user not found").into())?
                 }
             }
+            Request::Auth(name, password) => {
+                if let Some(user_flags) = self.users.get(&name) {
+                    if user_flags.passwords.contains(&sha256(&password)) {
+                        send_and_check(sender, RespType::simple("OK").into())?
+                    } else {
+                        send_and_check(
+                            sender,
+                            RespType::error(
+                                "WRONGPASS invalid username-password pair or user is disabled.",
+                            )
+                            .into(),
+                        )?
+                    }
+                } else {
+                    send_and_check(
+                        sender,
+                        RespType::error(
+                            "WRONGPASS invalid username-password pair or user is disabled.",
+                        )
+                        .into(),
+                    )?
+                }
+            }
         }
         Ok(())
     }

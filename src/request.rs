@@ -50,6 +50,7 @@ pub enum Request {
     Whoami,
     Getuser(String),
     Setuser(String, String),
+    Auth(String, String),
 }
 
 pub enum RequestType {
@@ -324,6 +325,11 @@ impl Request {
             {
                 return Ok((
                     Request::Setuser(array[2].to_string(), array[3].to_string()),
+                    data[..index].to_vec(),
+                ));
+            } else if array.len() == 3 && array[0].to_lowercase() == "auth" {
+                return Ok((
+                    Request::Auth(array[1].to_string(), array[2].to_string()),
                     data[..index].to_vec(),
                 ));
             } else {
