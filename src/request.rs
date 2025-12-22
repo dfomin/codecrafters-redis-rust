@@ -47,6 +47,7 @@ pub enum Request {
     Subscribe(String),
     Publish(String, String),
     Unsubscribe(String),
+    Whoami,
 }
 
 pub enum RequestType {
@@ -302,6 +303,11 @@ impl Request {
             } else if array.len() == 2 && array[0].to_lowercase() == "unsubscribe" {
                 let name = array[1].to_string();
                 return Ok((Request::Unsubscribe(name), data[..index].to_vec()));
+            } else if array.len() == 2
+                && array[0].to_lowercase() == "acl"
+                && array[1].to_lowercase() == "whoami"
+            {
+                return Ok((Request::Whoami, data[..index].to_vec()));
             } else {
                 let payload = std::str::from_utf8(&data)?;
                 return Err(Error::msg(format!("Unexpected input '{}'", payload)));

@@ -51,6 +51,7 @@ fn send_and_check(sender: oneshot::Sender<Message>, response: Message) -> Result
 
 pub struct Connection {
     client_id: Uuid,
+    username: String,
     stream: OwnedReadHalf,
     kv_tx: mpsc::Sender<(RequestType, oneshot::Sender<Message>)>,
     replica_tx: broadcast::Sender<ReplicaCommunication>,
@@ -96,6 +97,7 @@ impl Connection {
 
         let result = Self {
             client_id: Uuid::new_v4(),
+            username: String::from("default"),
             stream: reader,
             kv_tx,
             replica_tx,
@@ -404,6 +406,7 @@ impl Connection {
                     ))
                     .await?
             }
+            Request::Whoami => send_and_check(sender, RespType::bulk(&self.username).into())?,
         }
         Ok(())
     }
