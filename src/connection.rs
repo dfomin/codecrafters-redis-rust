@@ -412,6 +412,8 @@ impl Connection {
                 RespType::array(vec![
                     RespType::bulk("flags"),
                     RespType::array(vec![RespType::bulk("nopass")]),
+                    RespType::bulk("passwords"),
+                    RespType::array(vec![]),
                 ])
                 .into(),
             )?,
