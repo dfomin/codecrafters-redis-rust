@@ -1,9 +1,6 @@
 use anyhow::{Error, Result};
 use bytes::BytesMut;
-use tokio::{
-    io::AsyncWriteExt,
-    net::{tcp::OwnedWriteHalf, TcpStream},
-};
+use tokio::{io::AsyncWriteExt, net::TcpStream};
 
 #[derive(Debug, Clone)]
 pub struct Integer(pub i64);

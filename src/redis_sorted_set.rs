@@ -19,6 +19,7 @@ impl Ord for FloatKey {
         self.0.total_cmp(&other.0)
     }
 }
+
 pub struct RedisSortedSet {
     keys: HashMap<String, FloatKey>,
     data: BTreeSet<(FloatKey, String)>,
